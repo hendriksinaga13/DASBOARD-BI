@@ -135,7 +135,9 @@ async function bootstrap() {
 
     try {
       const { autoLoadBundledFiles, recoverFilesFromCache } = await import('./data/loader.js');
-      await autoLoadBundledFiles().catch(() => {});
+      if (typeof autoLoadBundledFiles === 'function') {
+        await autoLoadBundledFiles().catch(() => {});
+      }
       if (store.state.files.length === 0) {
         await recoverFilesFromCache().catch(() => {});
       }

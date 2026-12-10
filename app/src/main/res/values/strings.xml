@@ -1,0 +1,24 @@
+<resources>
+    <string name="app_name">M245 Sales</string>
+    <string name="brand_subtitle">Sales Intelligence · Native BI</string>
+    <string name="nav_overview">Overview</string>
+    <string name="nav_outlet">Outlet</string>
+    <string name="nav_salesman">Salesman</string>
+    <string name="nav_product">Produk</string>
+    <string name="nav_settings">Atur</string>
+    <string name="nav_data">Data</string>
+    <string name="action_quick">Aksi</string>
+    <string name="action_pick_month">Pilih Bulan</string>
+    <string name="action_filter">Filter</string>
+    <string name="action_reset_filter">Reset Filter</string>
+    <string name="action_import_files">Pilih File LBP / DMP (.txt, .csv, .tsv, .dat, .db)</string>
+    <string name="action_load_demo">Muat Data Contoh (3 Periode)</string>
+    <string name="action_export_csv">Ekspor CSV</string>
+    <string name="action_reset_db">Bersihkan Database Lokal</string>
+    <string name="share_export_title">Bagikan atau Simpan CSV</string>
+    <string name="empty_no_data_title">Belum Ada Data Penjualan</string>
+    <string name="empty_no_data_desc">Muat file transaksi LBP dan master outlet DMP dari penyimpanan HP untuk menampilkan analisis BI secara offline.</string>
+    <string name="settings_engine_title">Mesin Bersama Pengaturan M245</string>
+    <string name="settings_engine_subtitle">Satu katalog &amp; mesin aturan lokal untuk 6 modul komersial</string>
+    <string name="action_save_target">Simpan Target</string>
+</resources>

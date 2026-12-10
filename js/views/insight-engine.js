@@ -27,7 +27,7 @@ export {
   buildPrompt,
 };
 
-export { buildFactPack } from './insight-facts.js';
+export { buildFactPack } from './Insight-facts.js';
 
 /* ══════════════════════════════════════════════════════════════════ */
 /* HEALTH SCORE                                                       */
