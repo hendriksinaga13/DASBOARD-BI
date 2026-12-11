@@ -268,10 +268,12 @@ object IncentiveRuleEngine {
 
         // Index active omset targets per salesman for automatic percentage resolution
         val activeOmsetTargets = activeTargetEvaluations.filter {
-            it.rule.isActive && it.rule.type == TargetType.OMSET && it.rule.targetOmset > 0.0
+            it.rule.isActive &&
+                (it.rule.type == TargetType.OMSET || it.rule.type == TargetType.UNIFIED) &&
+                it.rule.effectiveTotalOmset > 0.0
         }
         val globalOmsetTargetPerSalesman = run {
-            val globalTotal = activeOmsetTargets.filter { it.rule.salesman.isBlank() }.sumOf { it.rule.targetOmset }
+            val globalTotal = activeOmsetTargets.filter { it.rule.salesman.isBlank() }.sumOf { it.rule.effectiveTotalOmset }
             val count = max(1, candidateSalesmen.size)
             if (globalTotal > 0.0) globalTotal / count.toDouble() else 0.0
         }

@@ -135,7 +135,7 @@ private fun ProgramConfigListView(
         modifier = modifier
             .fillMaxSize()
             .testTag("program_setting_list"),
-        contentPadding = PaddingValues(14.dp),
+        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 92.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item(key = "prg_header") {

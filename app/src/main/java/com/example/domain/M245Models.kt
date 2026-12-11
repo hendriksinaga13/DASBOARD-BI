@@ -1,6 +1,16 @@
 package com.example.domain
 
+import com.example.data.local.CompetitorSurveyEntity
+import com.example.data.local.DailyActivityCategoryEntity
+import com.example.data.local.DailyActivityEntity
+import com.example.data.local.DbTransferLogEntity
+import com.example.data.local.InsightActionEntity
+import com.example.data.local.OutletFollowUpEntity
 import com.example.data.local.OutletMasterEntity
+import com.example.data.local.ProductMasterEntity
+import com.example.data.local.RayonAliasEntity
+import com.example.data.local.SalesmanReportLogEntity
+import com.example.data.local.StockCardEntity
 import com.example.data.local.TransactionEntity
 import com.example.data.local.UploadedFileEntity
 import com.example.data.parser.ParseError
@@ -9,7 +19,10 @@ import com.example.domain.settings.FocusProductRule
 import com.example.domain.settings.HkCalendarConfig
 import com.example.domain.settings.HkRangeSummary
 import com.example.domain.settings.IncentiveRule
+import com.example.domain.settings.MustHaveRule
+import com.example.domain.settings.MustHaveRuleEvaluation
 import com.example.domain.settings.NplRule
+import com.example.domain.settings.NplRuleEvaluation
 import com.example.domain.settings.PromoProgramRule
 import com.example.domain.settings.SettingModule
 import com.example.domain.settings.SettingModuleSummary
@@ -26,6 +39,10 @@ enum class AppTab(val label: String, val subtitle: String) {
     SALESMAN("Salesman", "Produktivitas & kontribusi salesman"),
     PRODUK("Produk", "Kontribusi SKU & pergerakan karton"),
     PENGATURAN("Atur", "Pengaturan murni Target, Insentif, NPL, Must Have, Fokus & Program"),
+    INSIGHT("Insight", "Analisis otomatis, risiko & rekomendasi aksi"),
+    SURVEY("Survey", "Survey harga, promo, stok & foto kompetitor"),
+    DAILY_ACTIVITY("Daily", "Daily Activity supervisor & share laporan ke atasan"),
+    STOCK_CARD("Kartu Stok", "Kartu stok outlet, foto confident, saran order & export WA"),
     DATA("Data", "Impor LBP/DMP offline, validasi & ekspor")
 }
 
@@ -34,11 +51,23 @@ enum class HomeSubTab(val label: String) {
     OVERVIEW("Overview")
 }
 
+enum class AppThemeMode(val code: String, val label: String) {
+    SYSTEM("SYSTEM", "Sistem"),
+    LIGHT("LIGHT", "Terang"),
+    DARK("DARK", "Gelap");
+
+    companion object {
+        fun fromCode(code: String?): AppThemeMode =
+            entries.firstOrNull { it.code.equals(code, ignoreCase = true) } ?: SYSTEM
+    }
+}
+
 enum class ExecutiveFilterType(val label: String) {
     ALL("Semua"),
     TARGET("Target"),
     INSENTIF("Insentif"),
     NPL("NPL"),
+    MUST_HAVE("Must Have"),
     FOKUS("Fokus"),
     PROGRAM("Program")
 }
@@ -108,8 +137,7 @@ data class FilterState(
     val activeFilterCount: Int
         get() {
             var count = 0
-            if (fromDate.isNotBlank()) count++
-            if (toDate.isNotBlank()) count++
+            if (fromDate.isNotBlank() || toDate.isNotBlank()) count++
             if (transType != TransTypeFilter.ALL) count++
             if (query.isNotBlank()) count++
             count += selections.values.count { it.isNotEmpty() }
@@ -313,8 +341,28 @@ data class OutletMonitoringRow(
     val tgtCtn: Double,
     val capaiCtn: Double,
     val gapCtn: Double,
-    val isNotYet: Boolean
-)
+    val isNotYet: Boolean,
+    val kabupaten: String = "—",
+    val kecamatan: String = "—",
+    val channel: String = "—",
+    val lastOrderDate: String = "",
+    val invoiceCount: Int = 0,
+    val skuCount: Int = 0
+) {
+    val achievementPct: Double
+        get() = when {
+            tgtOms > 0.0 -> (capaiOms / tgtOms) * 100.0
+            capaiOms > 0.0 -> 100.0
+            else -> 0.0
+        }
+
+    val healthStatus: OutletHealthStatus
+        get() = when {
+            isNotYet -> OutletHealthStatus.BELUM_BELI
+            tgtOms > 0.0 && capaiOms < tgtOms -> OutletHealthStatus.DI_BAWAH_TARGET
+            else -> OutletHealthStatus.TERCAPAI
+        }
+}
 
 data class ProductContributionRow(
     val pcode: String,
@@ -388,6 +436,7 @@ data class DashboardComputedData(
 )
 
 data class SettingsHubUiState(
+    val isComputing: Boolean = false,
     val activeModule: SettingModule? = null,
     val hkConfig: HkCalendarConfig = HkCalendarConfig(),
     val currentMonthHkSummary: HkRangeSummary = HkRangeSummary(),
@@ -397,12 +446,16 @@ data class SettingsHubUiState(
     val targetRuleEvaluations: List<TargetRuleEvaluation> = emptyList(),
     val incentiveRules: List<IncentiveRule> = emptyList(),
     val nplRules: List<NplRule> = emptyList(),
+    val mustHaveRules: List<MustHaveRule> = emptyList(),
     val focusRules: List<FocusProductRule> = emptyList(),
     val programRules: List<PromoProgramRule> = emptyList(),
     val executiveSummary: ExecutiveDashboardSummary = ExecutiveDashboardSummary(),
+    val overviewNplEvals: List<NplRuleEvaluation> = emptyList(),
     val editingTargetRule: TargetRule? = null,
     val editingIncentiveRule: IncentiveRule? = null,
     val editingNplRule: NplRule? = null,
+    val editingMustHaveRule: MustHaveRule? = null,
+    val previewMustHaveEvaluation: MustHaveRuleEvaluation? = null,
     val editingFocusRule: FocusProductRule? = null,
     val editingProgramRule: PromoProgramRule? = null,
     val savedTargetPeriods: List<String> = emptyList(),
@@ -416,6 +469,7 @@ data class SettingsHubUiState(
         get() = editingTargetRule != null ||
             editingIncentiveRule != null ||
             editingNplRule != null ||
+            editingMustHaveRule != null ||
             editingFocusRule != null ||
             editingProgramRule != null
 }
@@ -424,8 +478,20 @@ data class DashboardUiState(
     val activeTab: AppTab = AppTab.OVERVIEW,
     val homeSubTab: HomeSubTab = HomeSubTab.EXECUTIVE,
     val executiveFilterType: ExecutiveFilterType = ExecutiveFilterType.ALL,
+    val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
+    val isInitialLoading: Boolean = true,
+    val isHydratingHistory: Boolean = false,
+    val hydrationProgress: Float = 0f,
+    val hydratedRowCount: Int = 0,
+    val totalHydrationRowCount: Int = 0,
+    val computingTabs: Set<AppTab> = emptySet(),
+    val isInsightsComputing: Boolean = false,
     val isImporting: Boolean = false,
     val isComputing: Boolean = false,
+    val isInspectingDb: Boolean = false,
+    val isExportingDb: Boolean = false,
+    val dbImportInspection: DbImportInspection? = null,
+    val dbTransferLogs: List<DbTransferLogEntity> = emptyList(),
     val files: List<UploadedFileEntity> = emptyList(),
     val recentParseErrors: List<ParseError> = emptyList(),
     val workingDaysHk: Int = 24,
@@ -433,15 +499,59 @@ data class DashboardUiState(
     val currentMonthHkSummary: HkRangeSummary = HkRangeSummary(),
     val filterState: FilterState = FilterState(),
     val localFilters: Map<FilterScope, LocalFilterState> = emptyMap(),
+    val filterPresets: List<FilterPresetItem> = emptyList(),
+    val activePresetId: String? = null,
     val isFilterExpanded: Boolean = false,
     val dimensionPickerRequest: DimensionPickerRequest? = null,
     val showMonthPicker: Boolean = false,
     val showQuickActions: Boolean = false,
+    val showShareReport: Boolean = false,
+    val isSharingReport: Boolean = false,
+    val showSalesmanReport: Boolean = false,
+    val salesmanReportTarget: String? = null,
+    val isExportingSalesmanReport: Boolean = false,
+    val salesmanReportLogs: List<SalesmanReportLogEntity> = emptyList(),
+    val rayonAliases: List<RayonAliasEntity> = emptyList(),
+    val rayonAuditReport: RayonAuditReport = RayonAuditReport(),
+    val showRayonAudit: Boolean = false,
+    val dailyActivities: List<DailyActivityEntity> = emptyList(),
+    val dailyActivityCategories: List<DailyActivityCategoryEntity> = emptyList(),
+    val dailyActivitySummary: DailyActivitySummary = DailyActivitySummary(),
+    val showDailyActivityForm: Boolean = false,
+    val editingDailyActivity: DailyActivityEntity? = null,
+    val dailyActivityPrefillCategory: String? = null,
+    val showDailyActivityShare: Boolean = false,
+    val dailyActivityShareList: List<DailyActivityEntity> = emptyList(),
+    val dailyActivityShareScopeLabel: String = "",
+    val dailyActivityShareSingleId: Long? = null,
+    val isSharingDailyActivity: Boolean = false,
+    val productMasterList: List<ProductMasterEntity> = emptyList(),
+    val stockCards: List<StockCardEntity> = emptyList(),
+    val stockCardSummary: StockCardKpiSummary = StockCardKpiSummary(),
+    val showStockCardForm: Boolean = false,
+    val editingStockCard: StockCardEntity? = null,
+    val stockCardPrefill: StockCardPrefill? = null,
+    val isExportingStockCard: Boolean = false,
     val pvmDim: PvmDim = PvmDim.SUBBRAND,
     val trendMode: TrendMode = TrendMode.DAY,
     val trendMetric: TrendMetric = TrendMetric.RUPIAH,
     val salesmanChartType: SalesmanChartType = SalesmanChartType.SCATTER,
     val outletTab: OutletTab = OutletTab.AKTIF,
+    val outletViewMode: OutletViewMode = OutletViewMode.CARD,
+    val outletSortBy: OutletSortBy = OutletSortBy.OMSET_DESC,
+    val outletHealthFilter: OutletHealthFilter = OutletHealthFilter.ALL,
+    val outletSearchQuery: String = "",
+    val outletFollowUps: Map<String, OutletFollowUpEntity> = emptyMap(),
+    val selectedOutletProfile: OutletProfileDetail? = null,
+    val competitorSurveys: List<CompetitorSurveyEntity> = emptyList(),
+    val competitorSurveySummary: CompetitorSurveySummary = CompetitorSurveySummary(),
+    val showSurveyForm: Boolean = false,
+    val editingSurvey: CompetitorSurveyEntity? = null,
+    val surveyPrefill: CompetitorSurveyPrefill? = null,
+    val insightActions: Map<String, InsightActionEntity> = emptyMap(),
+    val insights: List<BusinessInsightItem> = emptyList(),
+    val insightSummary: InsightSummary = InsightSummary(),
+    val selectedInsight: BusinessInsightItem? = null,
     val entityDetail: EntityDetail? = null,
     val computed: DashboardComputedData = DashboardComputedData(),
     val settingsState: SettingsHubUiState = SettingsHubUiState(),

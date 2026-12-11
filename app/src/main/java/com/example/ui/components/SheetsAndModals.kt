@@ -14,25 +14,38 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AssignmentTurnedIn
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.FactCheck
 import androidx.compose.material.icons.filled.FilterAlt
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -58,13 +71,19 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
+import com.example.domain.AppThemeMode
 import com.example.domain.EntityDetail
 import com.example.domain.FilterDimension
 import com.example.domain.FilterState
@@ -230,9 +249,8 @@ fun DimensionMultiSelectSheet(
         else options.filter { it.contains(search.trim(), ignoreCase = true) }
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState
+    LockedModalBottomSheet(
+        onDismissRequest = onDismiss
     ) {
         Column(
             modifier = Modifier
@@ -261,12 +279,23 @@ fun DimensionMultiSelectSheet(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                Row {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     TextButton(onClick = { draft = filteredOptions.toSet() }) {
-                        Text("Pilih Semua")
+                        Text("Semua")
                     }
                     TextButton(onClick = { draft = emptySet() }) {
-                        Text("Kosongkan")
+                        Text("Reset")
+                    }
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("dimension_filter_close_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Tutup"
+                        )
                     }
                 }
             }
@@ -282,12 +311,25 @@ fun DimensionMultiSelectSheet(
             )
             Spacer(modifier = Modifier.height(8.dp))
 
+            val dimListState = rememberLazyListState()
+            val dimPaging = rememberAutoInfiniteScroll(
+                listState = dimListState,
+                totalCount = filteredOptions.size,
+                resetKey = Triple(dimension, search, filteredOptions.size),
+                initialPageSize = 50,
+                pageSize = 50
+            )
+            val visibleOptions = remember(filteredOptions, dimPaging.visibleCount) {
+                filteredOptions.take(dimPaging.visibleCount)
+            }
+
             LazyColumn(
+                state = dimListState,
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = 320.dp)
             ) {
-                items(filteredOptions) { opt ->
+                items(visibleOptions, key = { it }) { opt ->
                     val checked = draft.contains(opt)
                     Row(
                         modifier = Modifier
@@ -313,17 +355,39 @@ fun DimensionMultiSelectSheet(
                         )
                     }
                 }
+                item(key = "dim_picker_load_more") {
+                    LazyLoadMoreFooter(
+                        loadedCount = visibleOptions.size,
+                        totalCount = filteredOptions.size,
+                        isLoadingMore = dimPaging.isLoadingMore,
+                        itemLabel = "opsi"
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(12.dp))
-            Button(
-                onClick = { onApply(draft) },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .testTag("apply_dimension_filter_button")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text("Terapkan Filter (${draft.size})")
+                OutlinedButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .weight(0.4f)
+                        .height(48.dp)
+                        .testTag("cancel_dimension_filter_button")
+                ) {
+                    Text("Batal")
+                }
+                Button(
+                    onClick = { onApply(draft) },
+                    modifier = Modifier
+                        .weight(0.6f)
+                        .height(48.dp)
+                        .testTag("apply_dimension_filter_button")
+                ) {
+                    Text("Terapkan (${draft.size})")
+                }
             }
             Spacer(modifier = Modifier.height(16.dp))
         }
@@ -440,7 +504,27 @@ fun MonthPickerDialog(
 @Composable
 fun QuickActionsSheet(
     hasData: Boolean,
+    fileCount: Int = 0,
+    surveyCount: Int = 0,
+    insightActiveCount: Int = 0,
+    insightCriticalCount: Int = 0,
+    rayonAuditIssueCount: Int = 0,
+    rayonHealthPct: Double = 100.0,
+    dailyActivityTodayCount: Int = 0,
+    stockCardTodayCount: Int = 0,
+    productMasterCount: Int = 0,
     hkSummaryLabel: String,
+    themeMode: AppThemeMode,
+    onSelectThemeMode: (AppThemeMode) -> Unit,
+    onOpenShareReport: () -> Unit,
+    onOpenRayonAudit: () -> Unit = {},
+    onNavigateDailyActivity: () -> Unit = {},
+    onNavigateStockCard: () -> Unit = {},
+    onImportProducts: () -> Unit = {},
+    onNavigateInsight: () -> Unit,
+    onNavigateSurvey: () -> Unit,
+    onOpenImportDb: () -> Unit,
+    onExportDatabaseBackup: () -> Unit,
     onNavigateData: () -> Unit,
     onExportTransactions: () -> Unit,
     onResetFilters: () -> Unit,
@@ -452,165 +536,596 @@ fun QuickActionsSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val bi = LocalBiColors.current
 
-    ModalBottomSheet(
+    LockedModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState
+        containerColor = MaterialTheme.colorScheme.surface
+    ) {
+        Box(
+            modifier = Modifier.fillMaxWidth(),
+            contentAlignment = Alignment.TopCenter
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 640.dp)
+                    .verticalScroll(rememberScrollState())
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                // Header
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.size(42.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.GridView,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.menu_sheet_title),
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = stringResource(R.string.menu_sheet_subtitle),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("quick_actions_close_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = stringResource(R.string.action_close),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                // Category 1: Laporan & Navigasi
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    MenuCategoryLabel(text = "LAPORAN & NAVIGASI")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        MenuActionTile(
+                            title = "Insight Cerdas",
+                            subtitle = "Risiko, peluang & aksi",
+                            icon = Icons.Default.AutoAwesome,
+                            iconTint = if (insightCriticalCount > 0) bi.negative else MaterialTheme.colorScheme.primary,
+                            iconContainer = if (insightCriticalCount > 0) bi.negativeContainer else MaterialTheme.colorScheme.primaryContainer,
+                            badgeText = when {
+                                insightCriticalCount > 0 -> "$insightCriticalCount kritis"
+                                insightActiveCount > 0 -> "$insightActiveCount aktif"
+                                else -> "Offline"
+                            },
+                            onClick = {
+                                onDismiss()
+                                onNavigateInsight()
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("quick_action_insight")
+                        )
+                        MenuActionTile(
+                            title = "Survey Kompetitor",
+                            subtitle = "Harga, promo & foto",
+                            icon = Icons.Default.FactCheck,
+                            iconTint = bi.purple,
+                            iconContainer = bi.purpleContainer,
+                            badgeText = if (surveyCount > 0) "$surveyCount data" else null,
+                            onClick = {
+                                onDismiss()
+                                onNavigateSurvey()
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("quick_action_competitor_survey")
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        MenuActionTile(
+                            title = "Share Report",
+                            subtitle = "WA · PDF · PNG · CSV",
+                            icon = Icons.Default.Share,
+                            enabled = hasData,
+                            isPrimary = true,
+                            onClick = {
+                                onDismiss()
+                                onOpenShareReport()
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("quick_action_share_report")
+                        )
+                        MenuActionTile(
+                            title = "Kelola Data",
+                            subtitle = "Impor LBP & DMP",
+                            icon = Icons.Default.UploadFile,
+                            badgeText = if (fileCount > 0) "$fileCount file" else null,
+                            onClick = {
+                                onDismiss()
+                                onNavigateData()
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("quick_action_manage_data")
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        MenuActionTile(
+                            title = "Pengaturan",
+                            subtitle = "6 modul komersial",
+                            icon = Icons.Default.Tune,
+                            onClick = {
+                                onDismiss()
+                                onNavigateSettings()
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("quick_action_settings")
+                        )
+                        MenuActionTile(
+                            title = "Ekspor CSV",
+                            subtitle = "Transaksi terfilter",
+                            icon = Icons.Default.Download,
+                            enabled = hasData,
+                            onClick = {
+                                onDismiss()
+                                onExportTransactions()
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("quick_action_export_csv")
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        MenuActionTile(
+                            title = stringResource(R.string.daily_activity_title),
+                            subtitle = "Data, Training, SPV & Tagih",
+                            icon = Icons.Default.AssignmentTurnedIn,
+                            iconTint = MaterialTheme.colorScheme.primary,
+                            iconContainer = MaterialTheme.colorScheme.primaryContainer,
+                            badgeText = if (dailyActivityTodayCount > 0) "$dailyActivityTodayCount hari ini" else "Catat",
+                            onClick = {
+                                onDismiss()
+                                onNavigateDailyActivity()
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("quick_action_daily_activity")
+                        )
+                        MenuActionTile(
+                            title = stringResource(R.string.rayon_audit_title),
+                            subtitle = "Fallback DMP & alias DB",
+                            icon = Icons.Default.VerifiedUser,
+                            iconTint = if (rayonAuditIssueCount > 0) bi.warning else bi.positive,
+                            iconContainer = if (rayonAuditIssueCount > 0) bi.warningContainer else bi.positiveContainer,
+                            badgeText = when {
+                                !hasData -> "Siap"
+                                rayonAuditIssueCount > 0 -> "$rayonAuditIssueCount temuan"
+                                else -> "Skor ${M245Formatters.pct(rayonHealthPct)}"
+                            },
+                            onClick = {
+                                onDismiss()
+                                onOpenRayonAudit()
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("quick_action_rayon_audit")
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        MenuActionTile(
+                            title = stringResource(R.string.tab_stock_card),
+                            subtitle = "Stok, saran & foto WA",
+                            icon = Icons.Default.FactCheck,
+                            iconTint = bi.info,
+                            iconContainer = bi.infoContainer,
+                            badgeText = if (stockCardTodayCount > 0) "$stockCardTodayCount hari ini" else "Catat",
+                            onClick = {
+                                onDismiss()
+                                onNavigateStockCard()
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("quick_action_stock_card")
+                        )
+                        MenuActionTile(
+                            title = "Impor Produk",
+                            subtitle = "Master SKU .xlsx / .csv",
+                            icon = Icons.Default.UploadFile,
+                            iconTint = bi.positive,
+                            iconContainer = bi.positiveContainer,
+                            badgeText = if (productMasterCount > 0) "$productMasterCount SKU" else "Impor",
+                            onClick = {
+                                onDismiss()
+                                onImportProducts()
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("quick_action_import_products")
+                        )
+                    }
+                }
+
+                // Category 2: Database Offline (2-Column Grid)
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    MenuCategoryLabel(text = "DATABASE OFFLINE")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        MenuActionTile(
+                            title = "Impor DB",
+                            subtitle = ".db · .sqlite · .json",
+                            icon = Icons.Default.Storage,
+                            iconTint = bi.info,
+                            iconContainer = bi.infoContainer,
+                            onClick = {
+                                onDismiss()
+                                onOpenImportDb()
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("quick_action_import_db")
+                        )
+                        MenuActionTile(
+                            title = "Backup DB",
+                            subtitle = "Ekspor file .db utuh",
+                            icon = Icons.Default.Backup,
+                            iconTint = bi.positive,
+                            iconContainer = bi.positiveContainer,
+                            enabled = hasData,
+                            onClick = {
+                                onDismiss()
+                                onExportDatabaseBackup()
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("quick_action_backup_db")
+                        )
+                    }
+                }
+
+                // Category 3: Tampilan & Kalender HK
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    MenuCategoryLabel(text = "TAMPILAN & KALENDER HK")
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        shape = RoundedCornerShape(18.dp),
+                        border = BorderStroke(0.75.dp, bi.borderSubtle.copy(alpha = 0.8f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "Mode Tema Aplikasi",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                ThemeModeSelector(
+                                    selected = themeMode,
+                                    onSelect = onSelectThemeMode
+                                )
+                            }
+
+                            HorizontalDivider(
+                                thickness = 0.75.dp,
+                                color = bi.borderSubtle.copy(alpha = 0.75f)
+                            )
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.size(38.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Default.CalendarMonth,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(19.dp)
+                                        )
+                                    }
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Kalender HK Bersama",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = hkSummaryLabel,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        onDismiss()
+                                        onNavigateSettings()
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("quick_actions_open_hk_settings")
+                                ) {
+                                    Text("Atur")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Category 4: Pemeliharaan & Reset
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    MenuCategoryLabel(text = "PEMELIHARAAN & RESET")
+                    if (!confirmResetDb) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            MenuActionTile(
+                                title = "Reset Filter",
+                                subtitle = "Bersihkan filter aktif",
+                                icon = Icons.Default.RestartAlt,
+                                enabled = hasData,
+                                onClick = {
+                                    onDismiss()
+                                    onResetFilters()
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("quick_action_reset_filter")
+                            )
+                            MenuActionTile(
+                                title = "Reset DB",
+                                subtitle = "Hapus data lokal HP",
+                                icon = Icons.Default.DeleteForever,
+                                isDestructive = true,
+                                onClick = { confirmResetDb = true },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("quick_action_reset_db")
+                            )
+                        }
+                    } else {
+                        Surface(
+                            color = bi.negativeContainer.copy(alpha = 0.7f),
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(1.dp, bi.negative.copy(alpha = 0.4f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text(
+                                    text = "Konfirmasi Hapus Database Lokal",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = bi.negative
+                                )
+                                Text(
+                                    text = "Seluruh transaksi, master outlet, dan riwayat file di perangkat ini akan dihapus permanen.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = { confirmResetDb = false },
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(48.dp)
+                                            .testTag("quick_action_cancel_reset_db")
+                                    ) {
+                                        Text("Batal")
+                                    }
+                                    Button(
+                                        onClick = {
+                                            onResetDatabase()
+                                            onDismiss()
+                                        },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = bi.negative
+                                        ),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(48.dp)
+                                            .testTag("quick_action_confirm_reset_db")
+                                    ) {
+                                        Text("Hapus Total")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun MenuCategoryLabel(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelSmall,
+        fontWeight = FontWeight.Bold,
+        letterSpacing = 0.8.sp,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(horizontal = 2.dp)
+    )
+}
+
+@Composable
+private fun MenuActionTile(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    isPrimary: Boolean = false,
+    isDestructive: Boolean = false,
+    badgeText: String? = null,
+    iconTint: Color? = null,
+    iconContainer: Color? = null
+) {
+    val bi = LocalBiColors.current
+
+    val cardColor = when {
+        isPrimary && enabled -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
+        isDestructive -> bi.negativeContainer.copy(alpha = 0.55f)
+        else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.52f)
+    }
+    val borderColor = when {
+        isPrimary && enabled -> MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
+        isDestructive -> bi.negative.copy(alpha = 0.28f)
+        else -> bi.borderSubtle.copy(alpha = 0.85f)
+    }
+    val resolvedIconBg = when {
+        iconContainer != null -> iconContainer
+        isPrimary && enabled -> MaterialTheme.colorScheme.primary
+        isDestructive -> bi.negativeContainer
+        else -> MaterialTheme.colorScheme.surface
+    }
+    val resolvedIconTint = when {
+        iconTint != null -> iconTint
+        isPrimary && enabled -> MaterialTheme.colorScheme.onPrimary
+        isDestructive -> bi.negative
+        else -> MaterialTheme.colorScheme.primary
+    }
+    val titleColor = when {
+        isDestructive -> bi.negative
+        isPrimary && enabled -> MaterialTheme.colorScheme.primary
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+
+    Surface(
+        color = cardColor,
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(0.75.dp, borderColor),
+        modifier = modifier
+            .alpha(if (enabled) 1f else 0.45f)
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(enabled = enabled, onClick = onClick)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 18.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .heightIn(min = 98.dp)
+                .padding(14.dp),
+            verticalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(
-                text = "Aksi Cepat & Pengaturan",
-                style = MaterialTheme.typography.titleLarge
-            )
-
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top
             ) {
-                Button(
-                    onClick = {
-                        onDismiss()
-                        onNavigateData()
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
+                Surface(
+                    color = resolvedIconBg,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.size(38.dp)
                 ) {
-                    Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Muat Data")
-                }
-
-                OutlinedButton(
-                    onClick = {
-                        onDismiss()
-                        onExportTransactions()
-                    },
-                    enabled = hasData,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                ) {
-                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Ekspor CSV")
-                }
-            }
-
-            OutlinedButton(
-                onClick = {
-                    onDismiss()
-                    onResetFilters()
-                },
-                enabled = hasData,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-            ) {
-                Icon(Icons.Default.RestartAlt, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Reset Semua Filter Aktif")
-            }
-
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant,
-                shape = MaterialTheme.shapes.small
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.CalendarMonth,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(22.dp)
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Mesin Kalender HK Bersama",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = hkSummaryLabel,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = title,
+                            tint = resolvedIconTint,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
-                    OutlinedButton(
-                        onClick = {
-                            onDismiss()
-                            onNavigateSettings()
-                        },
-                        modifier = Modifier
-                            .height(48.dp)
-                            .testTag("quick_actions_open_hk_settings")
+                }
+                if (!badgeText.isNullOrBlank()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        shape = CircleShape
                     ) {
-                        Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Atur")
+                        Text(
+                            text = badgeText,
+                            fontFamily = JetBrainsMono,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 10.sp,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
                     }
                 }
             }
 
-            Surface(
-                color = bi.infoContainer,
-                shape = MaterialTheme.shapes.small
-            ) {
-                Column(modifier = Modifier.padding(12.dp)) {
-                    Text(
-                        text = "Peta Jalan Modul Native M245",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = bi.info
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "Tahap 1 Aktif: Core Data Offline, Filter 13 Dimensi, Overview, Outlet, Salesman, Produk.\nTahap Berikutnya: Target & Insentif, Pivot & Wilayah, serta AI Insight Gemini Otomatis.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-            }
+            Spacer(modifier = Modifier.height(10.dp))
 
-            if (!confirmResetDb) {
-                OutlinedButton(
-                    onClick = { confirmResetDb = true },
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = bi.negative),
-                    border = BorderStroke(1.dp, bi.negative),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                ) {
-                    Icon(Icons.Default.DeleteForever, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Bersihkan Database Lokal (Reset Aplikasi)")
-                }
-            } else {
-                Button(
-                    onClick = {
-                        onResetDatabase()
-                        onDismiss()
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = bi.negative),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                ) {
-                    Text("Konfirmasi Hapus Seluruh Data Lokal")
-                }
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = titleColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
-
-            Spacer(modifier = Modifier.height(14.dp))
         }
     }
 }
@@ -620,30 +1135,50 @@ fun QuickActionsSheet(
 fun EntityDetailBottomSheet(
     detail: EntityDetail,
     onFilterToEntity: () -> Unit,
+    onOpenSalesmanReport: ((String) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val bi = LocalBiColors.current
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState
+    LockedModalBottomSheet(
+        onDismissRequest = onDismiss
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 18.dp, vertical = 6.dp)
         ) {
-            Text(
-                text = "DETAIL ${detail.dimension.label.uppercase()} · SEPANJANG MASA",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.primary
-            )
-            Text(
-                text = detail.value,
-                style = MaterialTheme.typography.headlineSmall,
-                color = MaterialTheme.colorScheme.onSurface
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "DETAIL ${detail.dimension.label.uppercase()} · SEPANJANG MASA",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = detail.value,
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("entity_detail_close_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = stringResource(R.string.action_close),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
 
             if (detail.metadata.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(8.dp))
@@ -759,15 +1294,40 @@ fun EntityDetailBottomSheet(
             }
 
             Spacer(modifier = Modifier.height(12.dp))
-            Button(
-                onClick = onFilterToEntity,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-            ) {
-                Icon(Icons.Default.FilterAlt, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Filter Dashboard ke ${detail.value}")
+            if (detail.dimension == FilterDimension.SALESMAN && onOpenSalesmanReport != null) {
+                Button(
+                    onClick = { onOpenSalesmanReport(detail.value) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("detail_send_salesman_report_button")
+                ) {
+                    Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Kirim Laporan Salesman (Tabel + Rincian)")
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = onFilterToEntity,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                ) {
+                    Icon(Icons.Default.FilterAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Filter Dashboard ke ${detail.value}")
+                }
+            } else {
+                Button(
+                    onClick = onFilterToEntity,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                ) {
+                    Icon(Icons.Default.FilterAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Filter Dashboard ke ${detail.value}")
+                }
             }
             Spacer(modifier = Modifier.height(16.dp))
         }

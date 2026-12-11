@@ -76,6 +76,9 @@ fun HkCalendarSettingsCard(
     onToggleHolidayDate: (String) -> Unit,
     onAddHoliday: (String, String) -> Unit,
     onRemoveHoliday: (String) -> Unit,
+    onSaveDynamicPeriod: (String, String, String, Int?) -> Unit = { _, _, _, _ -> },
+    onActivateDynamicPeriod: (String?) -> Unit = {},
+    onDeleteDynamicPeriod: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val bi = LocalBiColors.current
@@ -341,10 +344,12 @@ fun HkCalendarSettingsCard(
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = if (currentMonthSummary.isValidRange) {
-                            "HK Bulan Data Aktif (${M245Formatters.fmtDateId(currentMonthSummary.startDate)} – ${M245Formatters.fmtDateId(currentMonthSummary.endDate)})"
-                        } else {
-                            "HK Bulan Data Aktif"
+                        text = when {
+                            currentMonthSummary.isCustomPeriod && currentMonthSummary.periodLabel.isNotBlank() ->
+                                "Periode HK Dinamis: ${currentMonthSummary.periodLabel}"
+                            currentMonthSummary.isValidRange ->
+                                "HK Bulan Data Aktif (${M245Formatters.fmtDateId(currentMonthSummary.startDate)} – ${M245Formatters.fmtDateId(currentMonthSummary.endDate)})"
+                            else -> "HK Bulan Data Aktif"
                         },
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
@@ -353,7 +358,11 @@ fun HkCalendarSettingsCard(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${currentMonthSummary.totalCalendarDays} hari − ${currentMonthSummary.weekendDays} akhir pekan − ${currentMonthSummary.holidayDays} tgl merah",
+                        text = if (currentMonthSummary.isCustomPeriod) {
+                            "${M245Formatters.fmtDateId(currentMonthSummary.startDate)} – ${M245Formatters.fmtDateId(currentMonthSummary.endDate)} · ${currentMonthSummary.totalCalendarDays}h (−${currentMonthSummary.weekendDays} wknd, −${currentMonthSummary.holidayDays} libur)"
+                        } else {
+                            "${currentMonthSummary.totalCalendarDays} hari − ${currentMonthSummary.weekendDays} akhir pekan − ${currentMonthSummary.holidayDays} tgl merah"
+                        },
                         fontFamily = JetBrainsMono,
                         fontSize = 10.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -361,6 +370,19 @@ fun HkCalendarSettingsCard(
                 }
             }
         }
+
+        Spacer(modifier = Modifier.height(12.dp))
+        HorizontalDivider(color = bi.borderSubtle)
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // 3B. Rentang Tanggal HK Dinamis & Daftar Periode Tersimpan
+        HkDynamicPeriodSection(
+            hkConfig = hkConfig,
+            activeSummary = currentMonthSummary,
+            onSaveDynamicPeriod = onSaveDynamicPeriod,
+            onActivateDynamicPeriod = onActivateDynamicPeriod,
+            onDeleteDynamicPeriod = onDeleteDynamicPeriod
+        )
 
         Spacer(modifier = Modifier.height(12.dp))
         HorizontalDivider(color = bi.borderSubtle)

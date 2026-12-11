@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <cache-path name="exports" path="exports/" />
+    <files-path name="survey_photos" path="survey_photos/" />
+    <files-path name="daily_activity_photos" path="daily_activity_photos/" />
+    <files-path name="stock_card_photos" path="stock_card_photos/" />
 </paths>

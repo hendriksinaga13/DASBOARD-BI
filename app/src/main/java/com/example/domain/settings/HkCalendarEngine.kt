@@ -38,10 +38,24 @@ data class HolidayEntry(
     val label: String = ""
 )
 
+data class HkDynamicPeriod(
+    val id: String,
+    val name: String,
+    val startDate: String, // ISO YYYY-MM-DD
+    val endDate: String,   // ISO YYYY-MM-DD
+    val manualHkOverride: Int? = null,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
 data class HkCalendarConfig(
     val pattern: WorkWeekPattern = WorkWeekPattern.MON_SAT,
-    val holidays: List<HolidayEntry> = emptyList()
-)
+    val holidays: List<HolidayEntry> = emptyList(),
+    val activePeriodId: String? = null,
+    val customPeriods: List<HkDynamicPeriod> = emptyList()
+) {
+    val activePeriod: HkDynamicPeriod?
+        get() = activePeriodId?.let { id -> customPeriods.firstOrNull { it.id == id } }
+}
 
 data class HkRangeSummary(
     val startDate: String = "",
@@ -51,7 +65,10 @@ data class HkRangeSummary(
     val holidayDays: Int = 0,
     val workingDays: Int = 0,
     val matchedHolidays: List<HolidayEntry> = emptyList(),
-    val pattern: WorkWeekPattern = WorkWeekPattern.MON_SAT
+    val pattern: WorkWeekPattern = WorkWeekPattern.MON_SAT,
+    val periodLabel: String = "",
+    val isCustomPeriod: Boolean = false,
+    val isManualOverride: Boolean = false
 ) {
     val isValidRange: Boolean
         get() = totalCalendarDays > 0
@@ -84,19 +101,38 @@ object HkCalendarEngine {
             )
         }
 
+        val periodsArr = JSONArray()
+        for (p in config.customPeriods.filter { it.startDate.length >= 10 && it.endDate.length >= 10 }) {
+            periodsArr.put(
+                JSONObject().apply {
+                    put("id", p.id)
+                    put("name", p.name.trim())
+                    put("startDate", p.startDate.take(10))
+                    put("endDate", p.endDate.take(10))
+                    if (p.manualHkOverride != null && p.manualHkOverride > 0) {
+                        put("manualHkOverride", p.manualHkOverride)
+                    }
+                    put("createdAt", p.createdAt)
+                }
+            )
+        }
+
+        val activePeriod = config.activePeriod
         val payload = JSONObject().apply {
             put("pattern", config.pattern.key)
             put("holidays", holArr)
+            put("activePeriodId", config.activePeriodId.orEmpty())
+            put("customPeriods", periodsArr)
         }
 
         return SettingConfigEntity(
             configId = CONFIG_ID,
             moduleKey = MODULE_KEY,
-            periodKey = "GLOBAL",
+            periodKey = activePeriod?.id ?: "GLOBAL",
             title = "Mesin Kalender HK Bersama",
             isActive = true,
-            startDate = "",
-            endDate = "",
+            startDate = activePeriod?.startDate.orEmpty(),
+            endDate = activePeriod?.endDate.orEmpty(),
             payloadJson = payload.toString(),
             updatedAt = System.currentTimeMillis()
         )
@@ -124,9 +160,40 @@ object HkCalendarEngine {
                     }
                 }
             }
+            val customPeriods = ArrayList<HkDynamicPeriod>()
+            val pArr = obj.optJSONArray("customPeriods")
+            if (pArr != null) {
+                for (i in 0 until pArr.length()) {
+                    val item = pArr.optJSONObject(i) ?: continue
+                    val id = item.optString("id").trim()
+                    val startDate = item.optString("startDate").trim().take(10)
+                    val endDate = item.optString("endDate").trim().take(10)
+                    if (id.isNotBlank() && startDate.length == 10 && endDate.length == 10) {
+                        val overrideVal = if (item.has("manualHkOverride") && !item.isNull("manualHkOverride")) {
+                            item.optInt("manualHkOverride", 0).takeIf { it > 0 }
+                        } else {
+                            null
+                        }
+                        customPeriods.add(
+                            HkDynamicPeriod(
+                                id = id,
+                                name = item.optString("name").trim().ifBlank { "$startDate s/d $endDate" },
+                                startDate = startDate,
+                                endDate = endDate,
+                                manualHkOverride = overrideVal,
+                                createdAt = item.optLong("createdAt", System.currentTimeMillis())
+                            )
+                        )
+                    }
+                }
+            }
+            val rawActiveId = obj.optString("activePeriodId").trim().ifBlank { null }
+            val validActiveId = rawActiveId?.takeIf { id -> customPeriods.any { it.id == id } }
             HkCalendarConfig(
                 pattern = pattern,
-                holidays = holidays.distinctBy { it.date }.sortedBy { it.date }
+                holidays = holidays.distinctBy { it.date }.sortedBy { it.date },
+                activePeriodId = validActiveId,
+                customPeriods = customPeriods.distinctBy { it.id }.sortedByDescending { it.startDate }
             )
         } catch (_: Exception) {
             HkCalendarConfig()
@@ -224,12 +291,34 @@ object HkCalendarEngine {
     }
 
     /**
-     * Menentukan HK bulan aktif berdasarkan tanggal transaksi terakhir di database (fallback bulan hari ini).
+     * Menghitung ringkasan HK untuk periode dinamis kustom (mendukung override HK manual opsional).
+     */
+    fun calculatePeriodSummary(
+        period: HkDynamicPeriod,
+        config: HkCalendarConfig
+    ): HkRangeSummary {
+        val base = calculateRange(period.startDate, period.endDate, config)
+        val override = period.manualHkOverride?.takeIf { it > 0 }
+        return base.copy(
+            workingDays = override ?: base.workingDays,
+            periodLabel = period.name.ifBlank { "${period.startDate} – ${period.endDate}" },
+            isCustomPeriod = true,
+            isManualOverride = override != null
+        )
+    }
+
+    /**
+     * Menentukan HK aktif: memprioritaskan Periode HK Dinamis bila sedang diaktifkan,
+     * atau fallback otomatis ke bulan transaksi terakhir di database (atau bulan hari ini).
      */
     fun inferCurrentMonthHk(
         latestTransactionDay: String?,
         config: HkCalendarConfig
     ): HkRangeSummary {
+        config.activePeriod?.let { active ->
+            val dynamicSummary = calculatePeriodSummary(active, config)
+            if (dynamicSummary.isValidRange) return dynamicSummary
+        }
         val ym = latestTransactionDay
             ?.trim()
             ?.takeIf { it.length >= 7 && it[4] == '-' }

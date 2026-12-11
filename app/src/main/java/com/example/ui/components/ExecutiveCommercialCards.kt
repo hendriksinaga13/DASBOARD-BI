@@ -78,6 +78,7 @@ fun ExecutiveCategoryFilterBar(
                 ExecutiveFilterType.TARGET -> summary.totalActiveRules
                 ExecutiveFilterType.INSENTIF -> summary.activeIncentiveEvals.size
                 ExecutiveFilterType.NPL -> summary.activeNplEvals.size
+                ExecutiveFilterType.MUST_HAVE -> summary.activeMustHaveEvals.size
                 ExecutiveFilterType.FOKUS -> summary.activeFocusEvals.size
                 ExecutiveFilterType.PROGRAM -> summary.activeProgramEvals.size
             }
@@ -85,6 +86,7 @@ fun ExecutiveCategoryFilterBar(
                 ExecutiveFilterType.ALL, ExecutiveFilterType.TARGET -> MaterialTheme.colorScheme.primary
                 ExecutiveFilterType.INSENTIF -> bi.positive
                 ExecutiveFilterType.NPL -> bi.purple
+                ExecutiveFilterType.MUST_HAVE -> bi.info
                 ExecutiveFilterType.FOKUS -> bi.warning
                 ExecutiveFilterType.PROGRAM -> bi.info
             }
@@ -92,6 +94,7 @@ fun ExecutiveCategoryFilterBar(
                 ExecutiveFilterType.ALL, ExecutiveFilterType.TARGET -> MaterialTheme.colorScheme.primaryContainer
                 ExecutiveFilterType.INSENTIF -> bi.positiveContainer
                 ExecutiveFilterType.NPL -> bi.purpleContainer
+                ExecutiveFilterType.MUST_HAVE -> bi.infoContainer
                 ExecutiveFilterType.FOKUS -> bi.warningContainer
                 ExecutiveFilterType.PROGRAM -> bi.infoContainer
             }

@@ -32,10 +32,11 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
-import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -420,9 +421,8 @@ private fun SharedMultiCheckBottomSheet(
         }
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState
+    LockedModalBottomSheet(
+        onDismissRequest = onDismiss
     ) {
         Column(
             modifier = Modifier
@@ -442,12 +442,23 @@ private fun SharedMultiCheckBottomSheet(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                Row {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     TextButton(onClick = { draft = filtered.map { it.value }.toSet() }) {
                         Text("Semua")
                     }
                     TextButton(onClick = { draft = emptySet() }) {
                         Text("Hapus")
+                    }
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("shared_multicheck_close_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Tutup"
+                        )
                     }
                 }
             }
@@ -515,14 +526,28 @@ private fun SharedMultiCheckBottomSheet(
             }
 
             Spacer(modifier = Modifier.height(12.dp))
-            Button(
-                onClick = { onApply(draft) },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .testTag("shared_multicheck_apply_button")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text("Terapkan (${draft.size})")
+                OutlinedButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .weight(0.4f)
+                        .height(48.dp)
+                        .testTag("shared_multicheck_cancel_button")
+                ) {
+                    Text("Batal")
+                }
+                Button(
+                    onClick = { onApply(draft) },
+                    modifier = Modifier
+                        .weight(0.6f)
+                        .height(48.dp)
+                        .testTag("shared_multicheck_apply_button")
+                ) {
+                    Text("Terapkan (${draft.size})")
+                }
             }
             Spacer(modifier = Modifier.height(16.dp))
         }

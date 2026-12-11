@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -17,7 +18,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FilterAlt
+import androidx.compose.material.icons.filled.NorthEast
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Timeline
 import androidx.compose.material3.Card
@@ -41,6 +44,7 @@ import com.example.domain.AggregateBenchmarkSummary
 import com.example.domain.FilterDimension
 import com.example.domain.FilterScope
 import com.example.domain.FilterState
+import com.example.domain.FilterStateCodec
 import com.example.domain.LocalFilterState
 import com.example.domain.M245Formatters
 import com.example.ui.theme.JetBrainsMono
@@ -48,6 +52,7 @@ import com.example.ui.theme.LocalBiColors
 
 /**
  * Strip Filter Khusus per layar (komposisi AND di atas Filter Global).
+ * Menampilkan nilai terpilih, hapus satuan (×), dan aksi Salin ke Global.
  */
 @Composable
 fun ScreenLocalFilterStrip(
@@ -56,6 +61,9 @@ fun ScreenLocalFilterStrip(
     localFilter: LocalFilterState,
     onOpenDimension: (FilterDimension) -> Unit,
     onResetLocal: () -> Unit,
+    onRemoveLocalDimension: (FilterDimension) -> Unit = {},
+    onPromoteToGlobal: () -> Unit = {},
+    onOpenGlobalFilter: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val bi = LocalBiColors.current
@@ -121,7 +129,11 @@ fun ScreenLocalFilterStrip(
                     if (globalCount > 0) {
                         Surface(
                             color = MaterialTheme.colorScheme.primaryContainer,
-                            shape = CircleShape
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable(onClick = onOpenGlobalFilter)
+                                .testTag("local_strip_global_badge_${scope.key}")
                         ) {
                             Text(
                                 text = "+$globalCount Global",
@@ -136,33 +148,68 @@ fun ScreenLocalFilterStrip(
                 }
 
                 if (localCount > 0) {
-                    Surface(
-                        color = bi.negativeContainer.copy(alpha = 0.65f),
-                        shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable(onClick = onResetLocal)
-                            .testTag("local_filter_reset_${scope.key}")
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Row(
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f),
+                            shape = RoundedCornerShape(8.dp),
                             modifier = Modifier
-                                .heightIn(min = 32.dp)
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(onClick = onPromoteToGlobal)
+                                .testTag("local_filter_promote_${scope.key}")
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.RestartAlt,
-                                contentDescription = "Reset filter khusus ${scope.label}",
-                                tint = bi.negative,
-                                modifier = Modifier.size(13.dp)
-                            )
-                            Spacer(modifier = Modifier.width(3.dp))
-                            Text(
-                                text = "Reset",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = bi.negative
-                            )
+                            Row(
+                                modifier = Modifier
+                                    .heightIn(min = 30.dp)
+                                    .padding(horizontal = 7.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.NorthEast,
+                                    contentDescription = "Salin ke Filter Global",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                                Spacer(modifier = Modifier.width(3.dp))
+                                Text(
+                                    text = "Global",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+
+                        Surface(
+                            color = bi.negativeContainer.copy(alpha = 0.65f),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(onClick = onResetLocal)
+                                .testTag("local_filter_reset_${scope.key}")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .heightIn(min = 30.dp)
+                                    .padding(horizontal = 7.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.RestartAlt,
+                                    contentDescription = "Reset filter khusus ${scope.label}",
+                                    tint = bi.negative,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Spacer(modifier = Modifier.width(3.dp))
+                                Text(
+                                    text = "Reset",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = bi.negative
+                                )
+                            }
                         }
                     }
                 }
@@ -175,21 +222,46 @@ fun ScreenLocalFilterStrip(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 scope.quickDimensions.forEach { dim ->
-                    val selectedCount = localFilter.selections[dim]?.size ?: 0
-                    val isSelected = selectedCount > 0
+                    val selectedSet = localFilter.selections[dim].orEmpty()
+                    val isSelected = selectedSet.isNotEmpty()
+                    val chipText = if (isSelected) {
+                        "${dim.label}: ${FilterStateCodec.summarizeSelection(selectedSet, 12)}"
+                    } else {
+                        dim.label
+                    }
                     FilterChip(
                         selected = isSelected,
                         onClick = { onOpenDimension(dim) },
                         label = {
                             Text(
-                                text = if (isSelected) "${dim.label} ($selectedCount)" else dim.label,
+                                text = chipText,
                                 style = MaterialTheme.typography.labelSmall,
-                                maxLines = 1
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         },
+                        trailingIcon = if (isSelected) {
+                            {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(18.dp)
+                                        .clip(CircleShape)
+                                        .clickable { onRemoveLocalDimension(dim) }
+                                        .testTag("local_filter_remove_${scope.key}_${dim.key}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Hapus filter ${dim.label}",
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                }
+                            }
+                        } else null,
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = bi.purpleContainer,
-                            selectedLabelColor = bi.purple
+                            selectedLabelColor = bi.purple,
+                            selectedTrailingIconColor = bi.purple
                         ),
                         modifier = Modifier.testTag("local_filter_chip_${scope.key}_${dim.key}")
                     )

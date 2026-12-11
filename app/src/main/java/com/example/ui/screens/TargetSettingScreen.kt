@@ -59,9 +59,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.domain.M245Formatters
 import com.example.domain.SettingsHubUiState
+import com.example.domain.settings.DivisionTargetEntry
+import com.example.domain.settings.FocusProductRule
 import com.example.domain.settings.HkCalendarConfig
 import com.example.domain.settings.HkCalendarEngine
 import com.example.domain.settings.HkRangeSummary
+import com.example.domain.settings.MustHaveRule
+import com.example.domain.settings.NplRule
+import com.example.domain.settings.PromoProgramRule
+import com.example.domain.settings.SettingModule
 import com.example.domain.settings.SharedCatalog
 import com.example.domain.settings.TargetRule
 import com.example.domain.settings.TargetType
@@ -71,17 +77,21 @@ import com.example.ui.components.SharedCascadingProductHierarchy
 import com.example.ui.components.SharedDatePickerField
 import com.example.ui.components.SharedSalesmanDropdown
 import com.example.ui.components.TargetDateRangeHkBanner
+import com.example.ui.components.TargetDivisionOmsetCard
+import com.example.ui.components.TargetProductivityFivePillarCard
 import com.example.ui.components.TargetTypeSwitcher
 import com.example.ui.components.formatCompactMetric
+import com.example.ui.components.formatDivLabel
 import com.example.ui.components.isPercentMetricName
 import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.LocalBiColors
 import kotlin.math.roundToLong
 
 /**
- * Layar Pengaturan Target Murni (Config-Only).
- * Tidak menampilkan angka aktual/realisasi atau persentase capaian — seluruh pencapaian
- * dihitung otomatis dan ditampilkan pada Dashboard Executive.
+ * Layar Pengaturan Modul Target Setting:
+ * Mendukung Target Salesman Terpadu (Salesman + Periode, Omset per Divisi dengan Total Otomatis,
+ * dan Produktivitas 5-Pilar: Global, Produk Fokus, NPL, Must Have SKU, Program Berjalan)
+ * serta aturan khusus Omset SKU / Productivity.
  */
 @Composable
 fun TargetSettingScreen(
@@ -95,6 +105,7 @@ fun TargetSettingScreen(
     onToggleActive: (TargetRule) -> Unit,
     onDeleteRule: (TargetRule) -> Unit,
     onExportConfigCsv: () -> Unit,
+    onOpenLinkedModule: (SettingModule) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val editingRule = settingsState.editingTargetRule
@@ -103,10 +114,15 @@ fun TargetSettingScreen(
             draft = editingRule,
             catalog = settingsState.catalog,
             hkConfig = settingsState.hkConfig,
+            focusRules = settingsState.focusRules,
+            nplRules = settingsState.nplRules,
+            mustHaveRules = settingsState.mustHaveRules,
+            programRules = settingsState.programRules,
             isEditMode = settingsState.targetRules.any { it.id == editingRule.id },
             onUpdateDraft = onUpdateDraft,
             onSave = onSaveDraft,
             onCancel = onCancelEdit,
+            onOpenLinkedModule = onOpenLinkedModule,
             modifier = modifier
         )
     } else {
@@ -142,6 +158,7 @@ private fun TargetRuleConfigListView(
     var pendingDelete by remember { mutableStateOf<TargetRule?>(null) }
 
     val activeRules = remember(rules) { rules.filter { it.isActive } }
+    val unifiedCount = remember(activeRules) { activeRules.count { it.type == TargetType.UNIFIED } }
     val omsetCount = remember(activeRules) { activeRules.count { it.type == TargetType.OMSET } }
     val prodCount = remember(activeRules) { activeRules.count { it.type == TargetType.PRODUCTIVITY } }
 
@@ -149,7 +166,7 @@ private fun TargetRuleConfigListView(
         modifier = modifier
             .fillMaxSize()
             .testTag("target_setting_list"),
-        contentPadding = PaddingValues(14.dp),
+        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 92.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item(key = "target_list_header") {
@@ -177,11 +194,11 @@ private fun TargetRuleConfigListView(
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Target Setting",
+                            text = "Modul Target Setting",
                             style = MaterialTheme.typography.titleLarge
                         )
                         Text(
-                            text = "${activeRules.size} aktif ($omsetCount Omset · $prodCount Productivity) · ${currentMonthHkSummary.workingDays} HK (${hkConfig.pattern.shortLabel})",
+                            text = "${activeRules.size} aktif ($unifiedCount Terpadu · $omsetCount Omset · $prodCount Prod) · ${currentMonthHkSummary.workingDays} HK",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -325,15 +342,21 @@ private fun TargetRuleConfigListView(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TargetRuleEditorForm(
     draft: TargetRule,
     catalog: SharedCatalog,
     hkConfig: HkCalendarConfig,
+    focusRules: List<FocusProductRule>,
+    nplRules: List<NplRule>,
+    mustHaveRules: List<MustHaveRule>,
+    programRules: List<PromoProgramRule>,
     isEditMode: Boolean,
     onUpdateDraft: ((TargetRule) -> TargetRule) -> Unit,
     onSave: () -> Unit,
     onCancel: () -> Unit,
+    onOpenLinkedModule: (SettingModule) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val bi = LocalBiColors.current
@@ -374,11 +397,11 @@ private fun TargetRuleEditorForm(
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (isEditMode) "Edit Pengaturan Target" else "Buat Pengaturan Target",
+                            text = if (isEditMode) "Edit Target Setting" else "Modul Target Setting",
                             style = MaterialTheme.typography.titleLarge
                         )
                         Text(
-                            text = "Tipe ${draft.type.label} · ${if (draftHk.isValidRange) "${draftHk.workingDays} HK" else "— HK"} (${hkConfig.pattern.shortLabel})",
+                            text = "${draft.type.label} · ${if (draftHk.isValidRange) "${draftHk.workingDays} HK" else "— HK"} (${hkConfig.pattern.shortLabel})",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -398,47 +421,113 @@ private fun TargetRuleEditorForm(
             }
         }
 
-        // 0. Tipe Target Switcher (Omset vs Productivity)
+        // 0. Mode Selector (Target Salesman Terpadu vs Mode Spesifik SKU/Productivity)
         item(key = "form_target_type") {
             BiSectionCard(
-                title = "Tipe Target",
-                subtitle = "Tentukan apakah target berbasis Omset produk atau Productivity tim"
+                title = "Mode Pengaturan Target",
+                subtitle = "Terpadu (Divisi Omset + Produktivitas 5-Pilar) atau mode spesifik"
             ) {
-                TargetTypeSwitcher(
-                    selected = draft.type,
-                    onSelect = { newType ->
-                        onUpdateDraft { it.copy(type = newType) }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(
+                        TargetType.UNIFIED to "Target Terpadu (Salesman)",
+                        TargetType.OMSET to "Omset SKU Khusus",
+                        TargetType.PRODUCTIVITY to "Productivity Bebas"
+                    ).forEach { (typeOption, label) ->
+                        val isSel = draft.type == typeOption
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier.testTag("target_mode_${typeOption.key.lowercase()}")
+                        ) {
+                            TextButton(
+                                onClick = {
+                                    onUpdateDraft { cur ->
+                                        val nextDivs = if (typeOption == TargetType.UNIFIED && cur.divisionTargets.isEmpty()) {
+                                            val catDivs = catalog.divisi.filter { it.isNotBlank() && it != "—" }
+                                            (if (catDivs.isNotEmpty()) catDivs else listOf("5", "6", "8", "16"))
+                                                .map { DivisionTargetEntry(division = it, targetOmset = 0.0) }
+                                        } else {
+                                            cur.divisionTargets
+                                        }
+                                        cur.copy(type = typeOption, divisionTargets = nextDivs)
+                                    }
+                                },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (isSel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
                     }
-                )
+                }
             }
         }
 
-        // 1. Nama Target + Start Date + End Date + Salesman
+        // 1. Target Setting : Salesman, Periode
         item(key = "form_basic_fields") {
             BiSectionCard(
-                title = "Identitas & Periode Target",
-                subtitle = "Isi nama target, rentang kalender, dan pilih salesman"
+                title = "Target Setting : Salesman & Periode",
+                subtitle = "Pilih salesman, rentang tanggal / periode HK, dan nama target"
             ) {
-                OutlinedTextField(
-                    value = draft.name,
-                    onValueChange = { newName -> onUpdateDraft { it.copy(name = newName) } },
-                    label = { Text("Isi Nama Target") },
-                    placeholder = {
-                        Text(
-                            if (draft.type == TargetType.OMSET) {
-                                "Contoh: Target Omset Minuman Maret"
-                            } else {
-                                "Contoh: Target Productivity Tim A Maret"
-                            }
-                        )
-                    },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("target_name_input")
+                SharedSalesmanDropdown(
+                    selectedSalesman = draft.salesman,
+                    salesmen = catalog.salesmen,
+                    onSelect = { sm -> onUpdateDraft { it.copy(salesman = sm) } },
+                    allowAllOption = true,
+                    label = "Salesman (dari data salesman)"
                 )
 
                 Spacer(modifier = Modifier.height(12.dp))
+
+                // Quick pick saved dynamic HK periods if configured
+                if (hkConfig.customPeriods.isNotEmpty()) {
+                    Text(
+                        text = "Pilih Cepat Periode HK Tersimpan:",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        hkConfig.customPeriods.forEach { period ->
+                            val isActivePeriod = draft.startDate == period.startDate && draft.endDate == period.endDate
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = if (isActivePeriod) MaterialTheme.colorScheme.primaryContainer
+                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isActivePeriod) MaterialTheme.colorScheme.primary else bi.borderSubtle
+                                )
+                            ) {
+                                TextButton(
+                                    onClick = {
+                                        onUpdateDraft { cur ->
+                                            cur.copy(startDate = period.startDate, endDate = period.endDate)
+                                        }
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        text = period.name.ifBlank { "${period.startDate} – ${period.endDate}" },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isActivePeriod) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -485,78 +574,133 @@ private fun TargetRuleEditorForm(
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                SharedSalesmanDropdown(
-                    selectedSalesman = draft.salesman,
-                    salesmen = catalog.salesmen,
-                    onSelect = { sm -> onUpdateDraft { it.copy(salesman = sm) } },
-                    allowAllOption = true,
-                    label = "Salesman (dari data salesman)"
+                OutlinedTextField(
+                    value = draft.name,
+                    onValueChange = { newName -> onUpdateDraft { it.copy(name = newName) } },
+                    label = {
+                        Text(
+                            if (draft.type == TargetType.UNIFIED) "Nama Target (Opsional — Otomatis)" else "Isi Nama Target"
+                        )
+                    },
+                    placeholder = {
+                        Text(
+                            when (draft.type) {
+                                TargetType.UNIFIED -> "Contoh: Target ${draft.salesman.ifBlank { "Marjo" }} Bulan Ini"
+                                TargetType.OMSET -> "Contoh: Target Omset Minuman Maret"
+                                TargetType.PRODUCTIVITY -> "Contoh: Target Productivity Tim A Maret"
+                            }
+                        )
+                    },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("target_name_input")
                 )
             }
         }
 
-        // Branch by TargetType (Pure Configuration Only)
-        if (draft.type == TargetType.OMSET) {
-            item(key = "form_cascading_hierarchy") {
-                BiSectionCard(
-                    title = "Cakupan Produk Bertingkat",
-                    subtitle = "Divisi → Subrandname (sesuai Divisi) → Produk (turunan Subrandname)"
-                ) {
-                    SharedCascadingProductHierarchy(
-                        catalog = catalog,
-                        selectedDivisi = draft.divisi,
-                        selectedSubbrands = draft.subbrands,
-                        selectedProducts = draft.products,
-                        onHierarchyChanged = { newDivisi, newSubs, newProds ->
-                            onUpdateDraft {
-                                it.copy(
-                                    divisi = newDivisi,
-                                    subbrands = newSubs,
-                                    products = newProds
+        // Branch by TargetType
+        when (draft.type) {
+            TargetType.UNIFIED -> {
+                item(key = "form_unified_division_omset") {
+                    TargetDivisionOmsetCard(
+                        ruleId = draft.id,
+                        divisionTargets = draft.divisionTargets,
+                        availableDivisions = catalog.divisi,
+                        onUpdateDivisions = { nextDivs ->
+                            onUpdateDraft { cur ->
+                                cur.copy(
+                                    divisionTargets = nextDivs,
+                                    targetOmset = nextDivs.sumOf { d -> if (d.targetOmset > 0.0) d.targetOmset else 0.0 }
                                 )
                             }
                         }
                     )
                 }
+                item(key = "form_unified_productivity_5pillar") {
+                    TargetProductivityFivePillarCard(
+                        ruleId = draft.id,
+                        globalMetrics = draft.productivityMetrics,
+                        linkedTargets = draft.linkedSettingTargets,
+                        focusRules = focusRules,
+                        nplRules = nplRules,
+                        mustHaveRules = mustHaveRules,
+                        programRules = programRules,
+                        onUpdateGlobalMetrics = { nextMetrics ->
+                            onUpdateDraft { it.copy(productivityMetrics = nextMetrics) }
+                        },
+                        onUpdateLinkedTargets = { nextLinked ->
+                            onUpdateDraft { it.copy(linkedSettingTargets = nextLinked) }
+                        },
+                        onOpenLinkedModule = onOpenLinkedModule
+                    )
+                }
             }
 
-            item(key = "form_target_values_omset") {
-                BiSectionCard(
-                    title = "Angka Target Omset",
-                    subtitle = "Masukkan angka target Rp dan/atau Karton · Pencapaian dihitung otomatis"
-                ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TargetNumberInput(
-                            fieldKey = "${draft.id}_omset",
-                            label = "Target Omset (Rp)",
-                            initialValue = draft.targetOmset,
-                            isDecimal = false,
-                            onValueChange = { v -> onUpdateDraft { it.copy(targetOmset = v) } },
-                            modifier = Modifier
-                                .weight(1.3f)
-                                .testTag("target_omset_input")
-                        )
-                        TargetNumberInput(
-                            fieldKey = "${draft.id}_carton",
-                            label = "Target Karton",
-                            initialValue = draft.targetCarton,
-                            isDecimal = true,
-                            onValueChange = { v -> onUpdateDraft { it.copy(targetCarton = v) } },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("target_carton_input")
+            TargetType.OMSET -> {
+                item(key = "form_cascading_hierarchy") {
+                    BiSectionCard(
+                        title = "Cakupan Produk Bertingkat",
+                        subtitle = "Divisi → Subrandname (sesuai Divisi) → Produk (turunan Subrandname)"
+                    ) {
+                        SharedCascadingProductHierarchy(
+                            catalog = catalog,
+                            selectedDivisi = draft.divisi,
+                            selectedSubbrands = draft.subbrands,
+                            selectedProducts = draft.products,
+                            onHierarchyChanged = { newDivisi, newSubs, newProds ->
+                                onUpdateDraft {
+                                    it.copy(
+                                        divisi = newDivisi,
+                                        subbrands = newSubs,
+                                        products = newProds
+                                    )
+                                }
+                            }
                         )
                     }
                 }
-            }
-        } else {
-            item(key = "form_productivity_columns") {
-                ProductivityDynamicColumnsCard(
-                    metrics = draft.productivityMetrics,
-                    onUpdateMetrics = { nextMetrics ->
-                        onUpdateDraft { it.copy(productivityMetrics = nextMetrics) }
+
+                item(key = "form_target_values_omset") {
+                    BiSectionCard(
+                        title = "Angka Target Omset",
+                        subtitle = "Masukkan angka target Rp dan/atau Karton · Pencapaian dihitung otomatis"
+                    ) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TargetNumberInput(
+                                fieldKey = "${draft.id}_omset",
+                                label = "Target Omset (Rp)",
+                                initialValue = draft.targetOmset,
+                                isDecimal = false,
+                                onValueChange = { v -> onUpdateDraft { it.copy(targetOmset = v) } },
+                                modifier = Modifier
+                                    .weight(1.3f)
+                                    .testTag("target_omset_input")
+                            )
+                            TargetNumberInput(
+                                fieldKey = "${draft.id}_carton",
+                                label = "Target Karton",
+                                initialValue = draft.targetCarton,
+                                isDecimal = true,
+                                onValueChange = { v -> onUpdateDraft { it.copy(targetCarton = v) } },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("target_carton_input")
+                            )
+                        }
                     }
-                )
+                }
+            }
+
+            TargetType.PRODUCTIVITY -> {
+                item(key = "form_productivity_columns") {
+                    ProductivityDynamicColumnsCard(
+                        metrics = draft.productivityMetrics,
+                        onUpdateMetrics = { nextMetrics ->
+                            onUpdateDraft { it.copy(productivityMetrics = nextMetrics) }
+                        }
+                    )
+                }
             }
         }
 
@@ -600,6 +744,7 @@ private fun TargetRuleConfigCard(
 ) {
     val bi = LocalBiColors.current
     val isOmset = rule.type == TargetType.OMSET
+    val isUnified = rule.type == TargetType.UNIFIED
     val ruleHk = remember(rule.startDate, rule.endDate, hkConfig) {
         HkCalendarEngine.calculateRange(rule.startDate, rule.endDate, hkConfig)
     }
@@ -610,7 +755,7 @@ private fun TargetRuleConfigCard(
         border = BorderStroke(
             width = 1.dp,
             color = if (rule.isActive) {
-                if (isOmset) MaterialTheme.colorScheme.primary.copy(alpha = 0.3f) else bi.purple.copy(alpha = 0.35f)
+                if (isOmset || isUnified) MaterialTheme.colorScheme.primary.copy(alpha = 0.3f) else bi.purple.copy(alpha = 0.35f)
             } else {
                 bi.borderSubtle
             }
@@ -635,14 +780,14 @@ private fun TargetRuleConfigCard(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Surface(
-                            color = if (isOmset) MaterialTheme.colorScheme.primaryContainer else bi.purpleContainer,
+                            color = if (isOmset || isUnified) MaterialTheme.colorScheme.primaryContainer else bi.purpleContainer,
                             shape = RoundedCornerShape(6.dp)
                         ) {
                             Text(
-                                text = rule.type.key,
+                                text = if (isUnified) "TERPADU" else rule.type.key,
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
-                                color = if (isOmset) MaterialTheme.colorScheme.primary else bi.purple,
+                                color = if (isOmset || isUnified) MaterialTheme.colorScheme.primary else bi.purple,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                             )
                         }
@@ -706,7 +851,20 @@ private fun TargetRuleConfigCard(
                     icon = Icons.Default.Person,
                     text = rule.salesman.ifBlank { "Semua Salesman" }
                 )
-                if (isOmset) {
+                if (isUnified) {
+                    val activeDivCount = rule.divisionTargets.count { it.targetOmset > 0.0 }
+                    if (activeDivCount > 0) {
+                        ScopeMiniPill(text = "$activeDivCount Divisi Omset")
+                    }
+                    val activeGlobalCount = rule.productivityMetrics.count { it.targetValue > 0.0 }
+                    if (activeGlobalCount > 0) {
+                        ScopeMiniPill(text = "$activeGlobalCount Global KPI")
+                    }
+                    val activeLinkedCount = rule.linkedSettingTargets.count { it.hasAnyTarget }
+                    if (activeLinkedCount > 0) {
+                        ScopeMiniPill(text = "$activeLinkedCount Setting Terhubung")
+                    }
+                } else if (isOmset) {
                     if (rule.divisi.isNotEmpty()) {
                         ScopeMiniPill(
                             text = "Divisi: ${rule.divisi.size} (${rule.divisi.take(2).joinToString(", ")})"
@@ -731,8 +889,90 @@ private fun TargetRuleConfigCard(
 
             HorizontalDivider(color = bi.borderSubtle)
 
-            // Pure configured target values (no actuals / no achievement bars)
-            if (isOmset) {
+            // Pure configured target values
+            if (isUnified) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (rule.effectiveTotalOmset > 0.0) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "TOTAL OMSET (OTOMATIS)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = M245Formatters.fullRp(rule.effectiveTotalOmset),
+                                fontFamily = JetBrainsMono,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            rule.divisionTargets.filter { it.targetOmset > 0.0 }.forEach { d ->
+                                Surface(
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                                    shape = RoundedCornerShape(7.dp)
+                                ) {
+                                    Text(
+                                        text = "${formatDivLabel(d.division)}: ${M245Formatters.compactRp(d.targetOmset)}",
+                                        fontFamily = JetBrainsMono,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    val filledGlobal = rule.productivityMetrics.filter { it.targetValue > 0.0 }
+                    val filledLinked = rule.linkedSettingTargets.filter { it.hasAnyTarget }
+                    if (filledGlobal.isNotEmpty() || filledLinked.isNotEmpty()) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            filledGlobal.forEach { m ->
+                                Surface(
+                                    color = bi.purpleContainer.copy(alpha = 0.65f),
+                                    shape = RoundedCornerShape(7.dp)
+                                ) {
+                                    Text(
+                                        text = "${m.name}: ${formatCompactMetric(m.targetValue, isPercentMetricName(m.name))}",
+                                        fontFamily = JetBrainsMono,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = bi.purple,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+                            filledLinked.groupBy { it.category }.forEach { (cat, list) ->
+                                Surface(
+                                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                                    shape = RoundedCornerShape(7.dp)
+                                ) {
+                                    Text(
+                                        text = "${cat.label} (${list.size})",
+                                        fontFamily = JetBrainsMono,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if (isOmset) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),

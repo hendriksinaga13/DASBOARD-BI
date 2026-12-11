@@ -5,9 +5,13 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.M245Database
 import com.example.data.local.OutletMasterEntity
+import com.example.data.local.ProductMasterEntity
+import com.example.data.local.RayonAliasEntity
 import com.example.data.local.SettingConfigEntity
 import com.example.data.local.TransactionEntity
+import com.example.data.repository.DatasetHydrationPhase
 import com.example.data.repository.M245Repository
+import com.example.data.repository.SharedDatasetSnapshot
 import com.example.domain.AggregateBenchmarkEngine
 import com.example.domain.FilterState
 import com.example.domain.LocalFilterState
@@ -19,12 +23,18 @@ import com.example.domain.settings.FocusProductRule
 import com.example.domain.settings.FocusProductRuleEngine
 import com.example.domain.settings.HkCalendarConfig
 import com.example.domain.settings.HkCalendarEngine
+import com.example.domain.settings.HkDynamicPeriod
 import com.example.domain.settings.HkRangeSummary
 import com.example.domain.settings.HolidayEntry
 import com.example.domain.settings.IncentiveRule
 import com.example.domain.settings.IncentiveRuleEngine
+import com.example.domain.settings.MustHaveRule
+import com.example.domain.settings.MustHaveRuleEngine
+import com.example.domain.settings.MustHaveRuleEvaluation
+import com.example.domain.settings.MustHaveSlot
 import com.example.domain.settings.NplRule
 import com.example.domain.settings.NplRuleEngine
+import com.example.domain.settings.NplRuleEvaluation
 import com.example.domain.settings.PromoProgramRule
 import com.example.domain.settings.PromoProgramRuleEngine
 import com.example.domain.settings.SettingModule
@@ -63,35 +73,100 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
 
     private val _executiveFilter = MutableStateFlow(FilterState() to LocalFilterState())
+    private val _overviewFilter = MutableStateFlow(FilterState() to LocalFilterState())
+    private val _isLazyActive = MutableStateFlow(true)
 
     private var cachedTransactions: List<TransactionEntity> = emptyList()
+    private var cachedOutlets: List<OutletMasterEntity> = emptyList()
+    private var cachedCatalogSignature: Triple<Long, Int, Int>? = null
+    private var cachedCatalog: SharedCatalog = SharedCatalog()
+    private var lastComputedSignature: SettingsComputeSignature? = null
 
     init {
         viewModelScope.launch {
-            combine(
-                repository.transactionsFlow,
-                repository.masterOutletsFlow,
+            val dataFlow = combine(
+                repository.sharedDatasetFlow,
                 repository.settingConfigsFlow,
-                _executiveFilter
-            ) { txs, outlets, configs, execFilter ->
-                SyncBundle(txs, outlets, configs, execFilter.first, execFilter.second)
+                repository.productMasterFlow
+            ) { dataset, configs, prodMaster ->
+                DataBundle(dataset, configs, prodMaster)
+            }
+            combine(
+                dataFlow,
+                _executiveFilter,
+                _overviewFilter,
+                _isLazyActive
+            ) { data, execFilter, ovFilter, isActive ->
+                SyncBundle(
+                    dataset = data.dataset,
+                    configs = data.configs,
+                    productMaster = data.productMaster,
+                    globalFilter = execFilter.first,
+                    localFilter = execFilter.second,
+                    overviewGlobalFilter = ovFilter.first,
+                    overviewLocalFilter = ovFilter.second,
+                    isLazyActive = isActive
+                )
             }.collectLatest { bundle ->
-                cachedTransactions = bundle.transactions
+                val normTxs = bundle.dataset.transactions
+                val normOutlets = bundle.dataset.masterOutlets
+                cachedTransactions = normTxs
+                cachedOutlets = normOutlets
+
+                // While Stage 1 initial load is still in progress, show skeleton and wait
+                if (bundle.dataset.hydrationPhase == DatasetHydrationPhase.IDLE ||
+                    bundle.dataset.hydrationPhase == DatasetHydrationPhase.LOADING_ACTIVE
+                ) {
+                    _state.update { if (it.isComputing) it else it.copy(isComputing = true) }
+                    return@collectLatest
+                }
+
+                val signature = SettingsComputeSignature(
+                    datasetVersion = bundle.dataset.datasetVersion,
+                    configsHash = bundle.configs.hashCode(),
+                    productMasterHash = bundle.productMaster.hashCode(),
+                    globalFilter = bundle.globalFilter,
+                    localFilter = bundle.localFilter,
+                    overviewGlobalFilter = bundle.overviewGlobalFilter,
+                    overviewLocalFilter = bundle.overviewLocalFilter
+                )
+
+                // Lazy gate: skip heavy rule evaluation when user is on unrelated tabs
+                if (!bundle.isLazyActive) {
+                    return@collectLatest
+                }
+
+                // Cache hit: avoid recomputing if dataset/configs/filters are unchanged
+                if (signature == lastComputedSignature) {
+                    _state.update { if (it.isComputing) it.copy(isComputing = false) else it }
+                    return@collectLatest
+                }
+
+                _state.update { it.copy(isComputing = true) }
 
                 val computed = withContext(Dispatchers.Default) {
                     val hkConfig = HkCalendarEngine.fromEntities(bundle.configs)
-                    val latestDay = bundle.transactions
-                        .asSequence()
-                        .map { it.day.trim() }
-                        .filter { it.length >= 10 }
-                        .maxOrNull()
+                    val latestDay = bundle.dataset.latestDay
                     val monthHkSummary = HkCalendarEngine.inferCurrentMonthHk(latestDay, hkConfig)
 
-                    val catalog = SharedRuleEngine.buildCatalog(
-                        transactions = bundle.transactions,
-                        masterOutlets = bundle.outlets,
-                        savedConfigs = bundle.configs
+                    val catalogSig = Triple(
+                        bundle.dataset.datasetVersion,
+                        bundle.configs.hashCode(),
+                        bundle.productMaster.hashCode()
                     )
+                    val catalog = if (catalogSig == cachedCatalogSignature) {
+                        cachedCatalog
+                    } else {
+                        SharedRuleEngine.buildCatalog(
+                            transactions = normTxs,
+                            masterOutlets = normOutlets,
+                            savedConfigs = bundle.configs,
+                            productMaster = bundle.productMaster
+                        ).also {
+                            cachedCatalog = it
+                            cachedCatalogSignature = catalogSig
+                        }
+                    }
                     val summaries = SharedRuleEngine.buildModuleSummaries(bundle.configs)
                     val rules = bundle.configs
                         .filter { TargetRuleEngine.isTargetRuleEntity(it) }
@@ -105,6 +180,10 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                         .filter { NplRuleEngine.isNplRuleEntity(it) }
                         .mapNotNull { NplRuleEngine.fromEntity(it) }
                         .sortedByDescending { it.updatedAt }
+                    val mustHaveRules = bundle.configs
+                        .filter { MustHaveRuleEngine.isMustHaveRuleEntity(it) }
+                        .mapNotNull { MustHaveRuleEngine.fromEntity(it) }
+                        .sortedByDescending { it.updatedAt }
                     val focusRules = bundle.configs
                         .filter { FocusProductRuleEngine.isFocusRuleEntity(it) }
                         .mapNotNull { FocusProductRuleEngine.fromEntity(it) }
@@ -114,24 +193,22 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                         .mapNotNull { PromoProgramRuleEngine.fromEntity(it) }
                         .sortedByDescending { it.updatedAt }
 
-                    // Executive respects Filter Global ∩ Filter Khusus Executive
-                    // For commercial rules, apply non-time global+local filter so each rule's own Start–End Date governs time,
-                    // while also respecting explicit activeMonths/fromDate/toDate for Executive 5W/13W/LM benchmark.
-                    val execScopedNonTimeTx = bundle.transactions.filter { r ->
+                    // Executive respects Filter Global ∩ Filter Khusus Executive (using canonical normalized Rayon)
+                    val execScopedNonTimeTx = normTxs.filter { r ->
                         UnifiedFilterEngine.matchTransaction(r, bundle.globalFilter, bundle.localFilter, ignoreTime = true)
                     }
                     val execScopedOutlets = UnifiedFilterEngine.filterMasterOutlets(
-                        outlets = bundle.outlets,
+                        outlets = normOutlets,
                         global = bundle.globalFilter,
                         local = bundle.localFilter
                     )
                     val execFilteredTx = UnifiedFilterEngine.filterTransactions(
-                        allRows = bundle.transactions,
+                        allRows = normTxs,
                         global = bundle.globalFilter,
                         local = bundle.localFilter
                     )
                     val (execBenchmark, salesmanAggMap) = AggregateBenchmarkEngine.computeWithEntityBreakdown(
-                        allRows = bundle.transactions,
+                        allRows = normTxs,
                         filteredRows = execFilteredTx,
                         globalFilter = bundle.globalFilter,
                         localFilter = bundle.localFilter,
@@ -144,7 +221,11 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                             rule = rule,
                             allTransactions = execScopedNonTimeTx,
                             masterOutlets = execScopedOutlets,
-                            hkConfig = hkConfig
+                            hkConfig = hkConfig,
+                            focusRules = focusRules,
+                            nplRules = nplRules,
+                            mustHaveRules = mustHaveRules,
+                            programRules = programRules
                         )
                     }
                     val incentiveEvals = incentiveRules.filter { it.isActive }.map { rule ->
@@ -159,6 +240,15 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                     }
                     val nplEvals = nplRules.filter { it.isActive }.map { rule ->
                         NplRuleEngine.evaluateRule(
+                            rule = rule,
+                            allTransactions = execScopedNonTimeTx,
+                            masterOutlets = execScopedOutlets,
+                            catalog = catalog,
+                            hkConfig = hkConfig
+                        )
+                    }
+                    val mustHaveEvals = mustHaveRules.filter { it.isActive }.map { rule ->
+                        MustHaveRuleEngine.evaluateRule(
                             rule = rule,
                             allTransactions = execScopedNonTimeTx,
                             masterOutlets = execScopedOutlets,
@@ -181,6 +271,36 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                         )
                     }
 
+                    val overviewNplEvals = if (
+                        bundle.overviewGlobalFilter == bundle.globalFilter &&
+                        bundle.overviewLocalFilter == bundle.localFilter
+                    ) {
+                        nplEvals
+                    } else {
+                        val ovScopedNonTimeTx = normTxs.filter { r ->
+                            UnifiedFilterEngine.matchTransaction(
+                                r,
+                                bundle.overviewGlobalFilter,
+                                bundle.overviewLocalFilter,
+                                ignoreTime = true
+                            )
+                        }
+                        val ovScopedOutlets = UnifiedFilterEngine.filterMasterOutlets(
+                            outlets = normOutlets,
+                            global = bundle.overviewGlobalFilter,
+                            local = bundle.overviewLocalFilter
+                        )
+                        nplRules.filter { it.isActive }.map { rule ->
+                            NplRuleEngine.evaluateRule(
+                                rule = rule,
+                                allTransactions = ovScopedNonTimeTx,
+                                masterOutlets = ovScopedOutlets,
+                                catalog = catalog,
+                                hkConfig = hkConfig
+                            )
+                        }
+                    }
+
                     val executiveSummary = TargetRuleEngine.buildExecutiveSummary(
                         evaluations = evaluations,
                         allTransactions = execScopedNonTimeTx,
@@ -192,6 +312,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                         salesmanAggregates = salesmanAggMap,
                         incentiveEvals = incentiveEvals,
                         nplEvals = nplEvals,
+                        mustHaveEvals = mustHaveEvals,
                         focusEvals = focusEvals,
                         programEvals = programEvals
                     )
@@ -203,15 +324,19 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                         rules = rules,
                         incentiveRules = incentiveRules,
                         nplRules = nplRules,
+                        mustHaveRules = mustHaveRules,
                         focusRules = focusRules,
                         programRules = programRules,
                         evaluations = evaluations,
-                        executiveSummary = executiveSummary
+                        executiveSummary = executiveSummary,
+                        overviewNplEvals = overviewNplEvals
                     )
                 }
 
+                lastComputedSignature = signature
                 _state.update { cur ->
                     cur.copy(
+                        isComputing = false,
                         hkConfig = computed.hkConfig,
                         currentMonthHkSummary = computed.monthHkSummary,
                         catalog = computed.catalog,
@@ -219,13 +344,21 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                         targetRules = computed.rules,
                         incentiveRules = computed.incentiveRules,
                         nplRules = computed.nplRules,
+                        mustHaveRules = computed.mustHaveRules,
                         focusRules = computed.focusRules,
                         programRules = computed.programRules,
                         targetRuleEvaluations = computed.evaluations,
-                        executiveSummary = computed.executiveSummary
+                        executiveSummary = computed.executiveSummary,
+                        overviewNplEvals = computed.overviewNplEvals
                     )
                 }
             }
+        }
+    }
+
+    fun setLazyActive(active: Boolean) {
+        if (_isLazyActive.value != active) {
+            _isLazyActive.value = active
         }
     }
 
@@ -233,6 +366,13 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         val next = global to local
         if (_executiveFilter.value != next) {
             _executiveFilter.value = next
+        }
+    }
+
+    fun syncOverviewFilter(global: FilterState, local: LocalFilterState) {
+        val next = global to local
+        if (_overviewFilter.value != next) {
+            _overviewFilter.value = next
         }
     }
 
@@ -247,6 +387,8 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                 editingTargetRule = null,
                 editingIncentiveRule = null,
                 editingNplRule = null,
+                editingMustHaveRule = null,
+                previewMustHaveEvaluation = null,
                 editingFocusRule = null,
                 editingProgramRule = null
             )
@@ -259,6 +401,8 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                 editingTargetRule = null,
                 editingIncentiveRule = null,
                 editingNplRule = null,
+                editingMustHaveRule = null,
+                previewMustHaveEvaluation = null,
                 editingFocusRule = null,
                 editingProgramRule = null
             )
@@ -310,18 +454,96 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun saveDynamicHkPeriod(
+        name: String,
+        startDate: String,
+        endDate: String,
+        manualHkOverride: Int?
+    ) {
+        val cleanStart = startDate.trim().take(10)
+        val cleanEnd = endDate.trim().take(10)
+        if (cleanStart.length < 10 || cleanEnd.length < 10) return
+        val current = _state.value.hkConfig
+        val period = HkDynamicPeriod(
+            id = "HKP_${System.currentTimeMillis()}",
+            name = name.trim().ifBlank { "$cleanStart – $cleanEnd" },
+            startDate = cleanStart,
+            endDate = cleanEnd,
+            manualHkOverride = manualHkOverride?.takeIf { it > 0 }
+        )
+        val summary = HkCalendarEngine.calculatePeriodSummary(period, current)
+        if (!summary.isValidRange) return
+        val updated = current.copy(
+            activePeriodId = period.id,
+            customPeriods = (listOf(period) + current.customPeriods).distinctBy { it.id }
+        )
+        viewModelScope.launch {
+            repository.saveSettingConfig(HkCalendarEngine.toEntity(updated))
+            _snackbarMessage.value = "Periode HK '${period.name}' (${summary.workingDays} HK) disimpan & diaktifkan"
+        }
+    }
+
+    fun activateDynamicHkPeriod(periodId: String?) {
+        val current = _state.value.hkConfig
+        val target = periodId?.let { id -> current.customPeriods.firstOrNull { it.id == id } }
+        val updated = current.copy(activePeriodId = target?.id)
+        viewModelScope.launch {
+            repository.saveSettingConfig(HkCalendarEngine.toEntity(updated))
+            _snackbarMessage.value = if (target != null) {
+                val hk = HkCalendarEngine.calculatePeriodSummary(target, updated).workingDays
+                "Periode HK dinamis aktif: ${target.name} ($hk HK)"
+            } else {
+                "Kembali ke mode HK Otomatis Bulan Kalender"
+            }
+        }
+    }
+
+    fun deleteDynamicHkPeriod(periodId: String) {
+        val current = _state.value.hkConfig
+        val nextPeriods = current.customPeriods.filterNot { it.id == periodId }
+        val nextActive = if (current.activePeriodId == periodId) null else current.activePeriodId
+        val updated = current.copy(
+            activePeriodId = nextActive,
+            customPeriods = nextPeriods
+        )
+        viewModelScope.launch {
+            repository.saveSettingConfig(HkCalendarEngine.toEntity(updated))
+            _snackbarMessage.value = "Periode HK dinamis dihapus"
+        }
+    }
+
     fun startCreateTargetRule() {
         val (defaultStart, defaultEnd) = inferDefaultDateRange()
+        val catalogDivs = _state.value.catalog.divisi.filter { it.isNotBlank() && it != "—" }
+        val initialDivs = (if (catalogDivs.isNotEmpty()) catalogDivs else listOf("5", "6", "8", "16"))
+            .map { com.example.domain.settings.DivisionTargetEntry(division = it, targetOmset = 0.0) }
+        val initialGlobalProd = listOf("EC", "OA", "IPT", "HHT").map {
+            com.example.domain.settings.ProductivityMetricEntry(name = it, targetValue = 0.0)
+        }
         val draft = TargetRule(
+            type = TargetType.UNIFIED,
             name = "",
             startDate = defaultStart,
-            endDate = defaultEnd
+            endDate = defaultEnd,
+            divisionTargets = initialDivs,
+            productivityMetrics = initialGlobalProd
         )
         _state.update { it.copy(editingTargetRule = draft) }
     }
 
     fun startEditTargetRule(rule: TargetRule) {
-        _state.update { it.copy(editingTargetRule = rule) }
+        val prepared = if (rule.type == TargetType.UNIFIED) {
+            val catalogDivs = _state.value.catalog.divisi.filter { it.isNotBlank() && it != "—" }
+            val existingDivLower = rule.divisionTargets.map { it.division.trim().lowercase(Locale.ROOT) }.toSet()
+            val mergedDivs = rule.divisionTargets +
+                (if (rule.divisionTargets.isEmpty()) (if (catalogDivs.isNotEmpty()) catalogDivs else listOf("5", "6", "8", "16")) else emptyList())
+                    .filter { it.trim().lowercase(Locale.ROOT) !in existingDivLower }
+                    .map { com.example.domain.settings.DivisionTargetEntry(division = it, targetOmset = 0.0) }
+            rule.copy(divisionTargets = mergedDivs)
+        } else {
+            rule
+        }
+        _state.update { it.copy(editingTargetRule = prepared) }
     }
 
     fun cancelTargetRuleEdit() {
@@ -337,7 +559,17 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     fun saveEditingTargetRule() {
         val draft = _state.value.editingTargetRule ?: return
-        val cleanName = draft.name.trim()
+        val autoLabel = buildString {
+            append("Target ")
+            append(draft.salesman.ifBlank { "Semua Salesman" })
+            if (draft.startDate.length >= 7) {
+                append(" · ")
+                append(draft.startDate.substring(0, 7))
+            }
+        }
+        val cleanName = draft.name.trim().ifBlank {
+            if (draft.type == TargetType.UNIFIED) autoLabel else ""
+        }
         if (cleanName.isEmpty()) {
             _snackbarMessage.value = "Nama target wajib diisi"
             return
@@ -354,8 +586,21 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             _snackbarMessage.value = "Tambahkan minimal 1 kolom Productivity (EC, IPT, OA, HHT, VIR, MUST HAVE SKU, dll)"
             return
         }
+        if (draft.type == TargetType.UNIFIED && draft.effectiveTotalOmset <= 0.0 && !draft.hasAnyProductivityTarget) {
+            _snackbarMessage.value = "Isi minimal 1 angka Target Omset Divisi atau Produktivitas"
+            return
+        }
 
-        val toSave = draft.copy(name = cleanName, updatedAt = System.currentTimeMillis())
+        val syncedTargetOmset = if (draft.type == TargetType.UNIFIED) {
+            draft.effectiveTotalOmset
+        } else {
+            draft.targetOmset
+        }
+        val toSave = draft.copy(
+            name = cleanName,
+            targetOmset = syncedTargetOmset,
+            updatedAt = System.currentTimeMillis()
+        )
         val hkCount = HkCalendarEngine.calculateRange(toSave.startDate, toSave.endDate, _state.value.hkConfig).workingDays
         viewModelScope.launch {
             repository.saveSettingConfig(TargetRuleEngine.toEntity(toSave))
@@ -587,6 +832,143 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    // ─────────────────────────── MUST HAVE SKU CRUD ───────────────────────────
+
+    fun startCreateMustHaveRule() {
+        val (defaultStart, defaultEnd) = inferDefaultDateRange()
+        val initial = MustHaveRule(
+            startDate = defaultStart,
+            endDate = defaultEnd,
+            slots = listOf(MustHaveSlot()),
+            minRequiredSlots = 1,
+            targetCompliancePct = 80.0
+        )
+        _state.update { it.copy(editingMustHaveRule = initial, previewMustHaveEvaluation = null) }
+    }
+
+    fun startEditMustHaveRule(rule: MustHaveRule) {
+        val normalized = if (rule.slots.isEmpty()) rule.copy(slots = listOf(MustHaveSlot())) else rule
+        _state.update { it.copy(editingMustHaveRule = normalized) }
+        refreshMustHavePreview(normalized)
+    }
+
+    fun cancelMustHaveRuleEdit() {
+        _state.update { it.copy(editingMustHaveRule = null, previewMustHaveEvaluation = null) }
+    }
+
+    fun updateEditingMustHaveRule(transform: (MustHaveRule) -> MustHaveRule) {
+        var nextDraft: MustHaveRule? = null
+        _state.update { cur ->
+            val current = cur.editingMustHaveRule ?: return@update cur
+            val updated = transform(current)
+            nextDraft = updated
+            cur.copy(editingMustHaveRule = updated)
+        }
+        nextDraft?.let { refreshMustHavePreview(it) }
+    }
+
+    private fun refreshMustHavePreview(draft: MustHaveRule) {
+        val hasValidSlots = draft.slots.isNotEmpty() && draft.slots.any {
+            it.products.isNotEmpty() || it.subbrands.isNotEmpty()
+        }
+        if (!hasValidSlots || draft.endDate < draft.startDate) {
+            _state.update { it.copy(previewMustHaveEvaluation = null) }
+            return
+        }
+        val txs = cachedTransactions
+        val outlets = cachedOutlets
+        val catalog = _state.value.catalog
+        val hkConfig = _state.value.hkConfig
+        viewModelScope.launch {
+            val eval = withContext(Dispatchers.Default) {
+                MustHaveRuleEngine.evaluateRule(
+                    rule = draft,
+                    allTransactions = txs,
+                    masterOutlets = outlets,
+                    catalog = catalog,
+                    hkConfig = hkConfig
+                )
+            }
+            _state.update { cur ->
+                if (cur.editingMustHaveRule?.id == draft.id) {
+                    cur.copy(previewMustHaveEvaluation = eval)
+                } else {
+                    cur
+                }
+            }
+        }
+    }
+
+    fun saveEditingMustHaveRule() {
+        val draft = _state.value.editingMustHaveRule ?: return
+        val cleanName = draft.name.trim()
+        if (cleanName.isEmpty()) {
+            _snackbarMessage.value = "Judul aturan Must Have SKU wajib diisi"
+            return
+        }
+        if (draft.endDate < draft.startDate) {
+            _snackbarMessage.value = "End date tidak boleh lebih awal dari Start date"
+            return
+        }
+        if (draft.slots.isEmpty() || draft.slots.any { it.products.isEmpty() && it.subbrands.isEmpty() }) {
+            _snackbarMessage.value = "Setiap slot wajib minimal harus memilih SKU/Merge PCode atau Subbrand"
+            return
+        }
+        val toSave = draft.copy(
+            name = cleanName,
+            minRequiredSlots = draft.effectiveRequiredSlots,
+            updatedAt = System.currentTimeMillis()
+        )
+        viewModelScope.launch {
+            repository.saveSettingConfig(MustHaveRuleEngine.toEntity(toSave))
+            _state.update { it.copy(editingMustHaveRule = null, previewMustHaveEvaluation = null) }
+            _snackbarMessage.value = "Must Have SKU \"$cleanName\" disimpan dan aktif di Dashboard Executive."
+        }
+    }
+
+    fun toggleMustHaveRuleActive(rule: MustHaveRule) {
+        val updated = rule.copy(isActive = !rule.isActive, updatedAt = System.currentTimeMillis())
+        viewModelScope.launch {
+            repository.saveSettingConfig(MustHaveRuleEngine.toEntity(updated))
+        }
+    }
+
+    fun deleteMustHaveRule(rule: MustHaveRule) {
+        val id = MustHaveRuleEngine.toEntity(rule).configId
+        viewModelScope.launch {
+            repository.deleteSettingConfig(id)
+            _snackbarMessage.value = "Aturan Must Have SKU \"${rule.name}\" dihapus"
+        }
+    }
+
+    fun exportMustHaveConfigCsv() {
+        val rules = _state.value.mustHaveRules
+        if (rules.isEmpty()) {
+            _snackbarMessage.value = "Belum ada pengaturan Must Have SKU untuk diekspor"
+            return
+        }
+        viewModelScope.launch {
+            val headers = listOf(
+                "Nama_Aturan", "Status", "Start_Date", "End_Date", "Salesman",
+                "Tipe_Outlet", "Channel", "Min_Slot_Lulus", "Total_Slot",
+                "Target_Patuh_Pct", "Daftar_Slot_dan_Merge_PCode"
+            )
+            val rows = rules.map { r ->
+                val slotsTxt = r.slots.joinToString(" | ") { s ->
+                    val items = (s.products + s.subbrands).joinToString("+")
+                    "${s.displayTitle}[$items] >= ${s.minValue} ${s.unit.shortLabel}"
+                }
+                listOf(
+                    r.name, if (r.isActive) "AKTIF" else "NONAKTIF", r.startDate, r.endDate,
+                    r.salesman.ifBlank { "Semua" }, r.outletTypes.joinToString("; "), r.channels.joinToString("; "),
+                    r.effectiveRequiredSlots.toString(), r.slots.size.toString(),
+                    r.targetCompliancePct.roundToLong().toString(), slotsTxt
+                )
+            }
+            repository.exportCsvAndShare("konfigurasi_must_have_sku_m245.csv", headers, rows)
+        }
+    }
+
     // ─────────────────────────── PRODUK FOKUS CRUD ───────────────────────────
 
     fun startCreateFocusRule() {
@@ -767,15 +1149,25 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                 "Ringkasan_Target", "Ringkasan_Realisasi", "Capaian_Pct_Atau_Payout", "Keterangan"
             )
             val rows = ArrayList<List<String>>()
-            for (ev in summary.activeOmsetEvals + summary.activeProductivityEvals) {
+            for (ev in (summary.activeOmsetEvals + summary.activeProductivityEvals).distinctBy { it.rule.id }) {
                 val r = ev.rule
+                val targetDesc = when (r.type) {
+                    TargetType.UNIFIED -> "Omset ${r.effectiveTotalOmset.roundToLong()} + ${r.productivityMetrics.count { it.targetValue > 0.0 }} Global + ${r.linkedSettingTargets.count { it.hasAnyTarget }} Setting"
+                    TargetType.OMSET -> "Omset ${r.targetOmset.roundToLong()}"
+                    TargetType.PRODUCTIVITY -> "${r.productivityMetrics.size} KPI"
+                }
+                val actualDesc = when (r.type) {
+                    TargetType.UNIFIED -> "Omset ${ev.omsetAchievement.actual.roundToLong()} | Prod ${String.format(Locale.US, "%.1f%%", ev.overallProductivityPct)}"
+                    TargetType.OMSET -> "Omset ${ev.omsetAchievement.actual.roundToLong()}"
+                    TargetType.PRODUCTIVITY -> "Avg ${String.format(Locale.US, "%.1f%%", ev.overallProductivityPct)}"
+                }
                 rows.add(
                     listOf(
                         "TARGET (${r.type.label})",
                         r.name, r.startDate, r.endDate, "${ev.hkRealized}/${ev.targetHk}",
                         r.salesman.ifBlank { "Semua" },
-                        if (r.type == TargetType.OMSET) "Omset ${r.targetOmset.roundToLong()}" else "${r.productivityMetrics.size} KPI",
-                        if (r.type == TargetType.OMSET) "Omset ${ev.omsetAchievement.actual.roundToLong()}" else "Avg ${String.format(Locale.US, "%.1f%%", ev.overallProductivityPct)}",
+                        targetDesc,
+                        actualDesc,
                         String.format(Locale.US, "%.1f%%", ev.primaryPct),
                         ev.primaryBand.name
                     )
@@ -833,6 +1225,19 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                     )
                 )
             }
+            for (ev in summary.activeMustHaveEvals) {
+                rows.add(
+                    listOf(
+                        "MUST HAVE SKU",
+                        ev.rule.name, ev.rule.startDate, ev.rule.endDate, "${ev.hkRealized}/${ev.targetHk}",
+                        ev.rule.salesman.ifBlank { "Semua" },
+                        "Min ${ev.rule.effectiveRequiredSlots}/${ev.rule.slots.size} slot | Target ${ev.rule.targetCompliancePct.roundToLong()}%",
+                        "${ev.compliantCount}/${ev.baseOutletCount} lolos | ${ev.nearMissCount} hampir lolos",
+                        String.format(Locale.US, "%.1f%%", ev.compliancePct),
+                        "Rata slot ${String.format(Locale.US, "%.1f", ev.avgFulfilledSlots)}/${ev.rule.slots.size}"
+                    )
+                )
+            }
             repository.exportCsvAndShare("laporan_executive_komersial_m245.csv", headers, rows)
         }
     }
@@ -842,6 +1247,11 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun inferDefaultDateRange(): Pair<String, String> {
+        _state.value.hkConfig.activePeriod?.let { active ->
+            if (active.startDate.length >= 10 && active.endDate.length >= 10) {
+                return active.startDate to active.endDate
+            }
+        }
         val validDays = cachedTransactions
             .asSequence()
             .map { it.day.trim() }
@@ -864,12 +1274,31 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    private data class SyncBundle(
-        val transactions: List<TransactionEntity>,
-        val outlets: List<OutletMasterEntity>,
+    private data class DataBundle(
+        val dataset: SharedDatasetSnapshot,
         val configs: List<SettingConfigEntity>,
+        val productMaster: List<ProductMasterEntity>
+    )
+
+    private data class SyncBundle(
+        val dataset: SharedDatasetSnapshot,
+        val configs: List<SettingConfigEntity>,
+        val productMaster: List<ProductMasterEntity>,
         val globalFilter: FilterState,
-        val localFilter: LocalFilterState
+        val localFilter: LocalFilterState,
+        val overviewGlobalFilter: FilterState,
+        val overviewLocalFilter: LocalFilterState,
+        val isLazyActive: Boolean
+    )
+
+    private data class SettingsComputeSignature(
+        val datasetVersion: Long,
+        val configsHash: Int,
+        val productMasterHash: Int,
+        val globalFilter: FilterState,
+        val localFilter: LocalFilterState,
+        val overviewGlobalFilter: FilterState,
+        val overviewLocalFilter: LocalFilterState
     )
 
     private data class ComputedSettings(
@@ -880,9 +1309,11 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         val rules: List<TargetRule>,
         val incentiveRules: List<IncentiveRule>,
         val nplRules: List<NplRule>,
+        val mustHaveRules: List<MustHaveRule>,
         val focusRules: List<FocusProductRule>,
         val programRules: List<PromoProgramRule>,
         val evaluations: List<TargetRuleEvaluation>,
-        val executiveSummary: ExecutiveDashboardSummary
+        val executiveSummary: ExecutiveDashboardSummary,
+        val overviewNplEvals: List<NplRuleEvaluation>
     )
 }

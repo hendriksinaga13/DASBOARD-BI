@@ -55,8 +55,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.CenterFocusStrong
+import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.RocketLaunch
+import com.example.domain.BusinessInsightItem
+import com.example.domain.DailyActivityAnalytics
 import com.example.domain.DashboardUiState
 import com.example.domain.ExecutiveFilterType
 import com.example.domain.FilterDimension
@@ -76,9 +79,14 @@ import com.example.ui.components.EmptyDashboardState
 import com.example.ui.components.ExecutiveCategoryFilterBar
 import com.example.ui.components.ExecutiveFocusProductCard
 import com.example.ui.components.ExecutiveIncentiveCard
+import com.example.ui.components.ExecutiveMustHaveCard
 import com.example.ui.components.ExecutiveNplCard
 import com.example.ui.components.ExecutiveProgramCard
+import com.example.ui.components.HomeDailyActivityCard
+import com.example.ui.components.HomeInsightSummaryCard
+import com.example.ui.components.HomeStockCard
 import com.example.ui.components.KpiAccent
+import com.example.ui.components.NplMonthlyTrendCard
 import com.example.ui.components.ScreenLocalFilterStrip
 import com.example.ui.components.formatCompactMetric
 import com.example.ui.theme.JetBrainsMono
@@ -95,16 +103,28 @@ fun ExecutiveDashboardScreen(
     onOpenOutletDetail: (String) -> Unit,
     onOpenLocalDimension: (FilterDimension) -> Unit,
     onResetLocalFilter: () -> Unit,
+    onRemoveLocalDimension: (FilterDimension) -> Unit = {},
+    onPromoteLocalToGlobal: () -> Unit = {},
+    onOpenGlobalFilter: () -> Unit = {},
     onOpenFilePicker: () -> Unit,
     onLoadDemoData: () -> Unit,
+    onInsightClick: (BusinessInsightItem) -> Unit = {},
+    onOpenAllInsights: () -> Unit = {},
+    onOpenDailyActivity: () -> Unit = {},
+    onAddDailyActivity: (String?) -> Unit = {},
+    onShareDailyActivity: () -> Unit = {},
+    onOpenStockCard: () -> Unit = {},
+    onCreateStockCard: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val computed = uiState.computed
+    val dailyCategories = DailyActivityAnalytics.mergeCategories(uiState.dailyActivityCategories)
     val localFilter = uiState.localFilters[FilterScope.EXECUTIVE] ?: LocalFilterState()
     val filterType = uiState.executiveFilterType
     val showTarget = filterType == ExecutiveFilterType.ALL || filterType == ExecutiveFilterType.TARGET
     val showInsentif = filterType == ExecutiveFilterType.ALL || filterType == ExecutiveFilterType.INSENTIF
     val showNpl = filterType == ExecutiveFilterType.ALL || filterType == ExecutiveFilterType.NPL
+    val showMustHave = filterType == ExecutiveFilterType.ALL || filterType == ExecutiveFilterType.MUST_HAVE
     val showFokus = filterType == ExecutiveFilterType.ALL || filterType == ExecutiveFilterType.FOKUS
     val showProgram = filterType == ExecutiveFilterType.ALL || filterType == ExecutiveFilterType.PROGRAM
 
@@ -112,10 +132,26 @@ fun ExecutiveDashboardScreen(
         modifier = modifier
             .fillMaxSize()
             .testTag("executive_dashboard_list"),
-        contentPadding = PaddingValues(14.dp),
+        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 92.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         if (computed.totalRowCount == 0 && uiState.files.isEmpty()) {
+            item(key = "exec_empty_daily_activity") {
+                HomeDailyActivityCard(
+                    summary = uiState.dailyActivitySummary,
+                    categories = dailyCategories,
+                    onOpenDailyActivity = onOpenDailyActivity,
+                    onAddActivity = onAddDailyActivity,
+                    onShareToBoss = onShareDailyActivity
+                )
+            }
+            item(key = "exec_empty_stock_card") {
+                HomeStockCard(
+                    summary = uiState.stockCardSummary,
+                    onOpenStockCard = onOpenStockCard,
+                    onCreateStockCard = onCreateStockCard
+                )
+            }
             item(key = "exec_empty_data") {
                 EmptyDashboardState(
                     onOpenFilePicker = onOpenFilePicker,
@@ -131,8 +167,40 @@ fun ExecutiveDashboardScreen(
                 globalFilter = uiState.filterState,
                 localFilter = localFilter,
                 onOpenDimension = onOpenLocalDimension,
-                onResetLocal = onResetLocalFilter
+                onResetLocal = onResetLocalFilter,
+                onRemoveLocalDimension = onRemoveLocalDimension,
+                onPromoteToGlobal = onPromoteLocalToGlobal,
+                onOpenGlobalFilter = onOpenGlobalFilter
             )
+        }
+
+        item(key = "exec_home_daily_activity") {
+            HomeDailyActivityCard(
+                summary = uiState.dailyActivitySummary,
+                categories = dailyCategories,
+                onOpenDailyActivity = onOpenDailyActivity,
+                onAddActivity = onAddDailyActivity,
+                onShareToBoss = onShareDailyActivity
+            )
+        }
+
+        item(key = "exec_home_stock_card") {
+            HomeStockCard(
+                summary = uiState.stockCardSummary,
+                onOpenStockCard = onOpenStockCard,
+                onCreateStockCard = onCreateStockCard
+            )
+        }
+
+        if (uiState.insightSummary.totalCount > 0) {
+            item(key = "exec_home_insight") {
+                HomeInsightSummaryCard(
+                    insights = uiState.insights,
+                    summary = uiState.insightSummary,
+                    onInsightClick = onInsightClick,
+                    onOpenAllInsights = onOpenAllInsights
+                )
+            }
         }
 
         if (summary.totalCommercialActiveCount == 0) {
@@ -283,11 +351,65 @@ fun ExecutiveDashboardScreen(
                     onAction = { onOpenSettingModule(SettingModule.NPL) }
                 )
             }
+            item(key = "exec_npl_monthly_trend") {
+                NplMonthlyTrendCard(
+                    evaluations = summary.activeNplEvals,
+                    onOpenNplSettings = { onOpenSettingModule(SettingModule.NPL) },
+                    testTagPrefix = "exec_npl_trend",
+                    showEmptyPrompt = false
+                )
+            }
             items(summary.activeNplEvals, key = { "npl_${it.rule.id}" }) { ev ->
                 ExecutiveNplCard(
                     eval = ev,
                     onSelectSalesman = { name -> onOpenSalesmanDetail(FilterDimension.SALESMAN, name) }
                 )
+            }
+        } else if (filterType == ExecutiveFilterType.NPL) {
+            item(key = "exec_npl_empty") {
+                NplMonthlyTrendCard(
+                    evaluations = emptyList(),
+                    onOpenNplSettings = { onOpenSettingModule(SettingModule.NPL) },
+                    testTagPrefix = "exec_npl_trend",
+                    showEmptyPrompt = true
+                )
+            }
+        }
+
+        if (showMustHave && summary.activeMustHaveEvals.isNotEmpty()) {
+            item(key = "exec_must_have_header") {
+                SectionMiniHeader(
+                    icon = Icons.Default.Checklist,
+                    title = "Must Have SKU (${summary.activeMustHaveEvals.size})",
+                    tint = LocalBiColors.current.info,
+                    actionLabel = "Atur",
+                    onAction = { onOpenSettingModule(SettingModule.MUST_HAVE) }
+                )
+            }
+            items(summary.activeMustHaveEvals, key = { "mh_${it.rule.id}" }) { ev ->
+                ExecutiveMustHaveCard(
+                    eval = ev,
+                    onSelectSalesman = { name -> onOpenSalesmanDetail(FilterDimension.SALESMAN, name) },
+                    onSelectOutlet = onOpenOutletDetail
+                )
+            }
+        } else if (filterType == ExecutiveFilterType.MUST_HAVE) {
+            item(key = "exec_must_have_empty") {
+                BiSectionCard(
+                    title = "Must Have SKU",
+                    subtitle = "Belum ada aturan Must Have SKU aktif",
+                    headerAction = {
+                        TextButton(onClick = { onOpenSettingModule(SettingModule.MUST_HAVE) }) {
+                            Text("Atur Must Have")
+                        }
+                    }
+                ) {
+                    Text(
+                        text = "Tambahkan aturan Must Have SKU di Pengaturan untuk memantau kepatuhan outlet, Merge PCode, dan daftar gap outlet maupun salesman secara otomatis.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
 
@@ -751,14 +873,37 @@ private fun ExecutiveOmsetTargetCard(
             }
 
             LinearProgressIndicator(
-                progress = { (eval.primaryPct / 100.0).toFloat().coerceIn(0f, 1f) },
+                progress = { (eval.omsetAchievement.pct / 100.0).toFloat().coerceIn(0f, 1f) },
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(7.dp)
                     .clip(CircleShape),
-                color = execBandColor(eval.primaryBand),
+                color = execBandColor(eval.omsetAchievement.band),
                 trackColor = MaterialTheme.colorScheme.surfaceVariant
             )
+
+            if (eval.divisionEvals.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    eval.divisionEvals.forEach { dEval ->
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                            shape = RoundedCornerShape(7.dp)
+                        ) {
+                            Text(
+                                text = "${com.example.ui.components.formatDivLabel(dEval.division)}: ${M245Formatters.compactRp(dEval.actualOmset)} / ${M245Formatters.compactRp(dEval.targetOmset)} (${M245Formatters.pct(dEval.achievement.pct)})",
+                                fontFamily = JetBrainsMono,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = execBandColor(dEval.achievement.band),
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+            }
 
             Surface(
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
@@ -872,8 +1017,56 @@ private fun ExecutiveProductivityTargetCard(eval: TargetRuleEvaluation) {
             HorizontalDivider(color = bi.borderSubtle)
 
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                eval.productivityEvals.forEach { mEval ->
+                eval.productivityEvals.filter { it.entry.targetValue > 0.0 }.forEach { mEval ->
                     ExecutiveProductivityMetricRow(mEval = mEval)
+                }
+                if (eval.linkedSettingEvals.isNotEmpty()) {
+                    HorizontalDivider(color = bi.borderSubtle.copy(alpha = 0.7f))
+                    eval.linkedSettingEvals.forEach { lEval ->
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${lEval.entry.category.label} · ${lEval.entry.ruleName}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    val detailParts = buildList {
+                                        if (lEval.entry.targetOmset > 0.0) {
+                                            add("Oms ${M245Formatters.compactRp(lEval.actualOmset)}/${M245Formatters.compactRp(lEval.entry.targetOmset)}")
+                                        }
+                                        if (lEval.entry.targetOa > 0.0) {
+                                            add("OA ${lEval.actualOa}/${lEval.entry.targetOa.toInt()}")
+                                        }
+                                        if (lEval.entry.targetEc > 0.0) {
+                                            add("EC ${M245Formatters.fmtDec1(lEval.actualEc)}/${M245Formatters.fmtDec1(lEval.entry.targetEc)}")
+                                        }
+                                    }
+                                    Text(
+                                        text = detailParts.joinToString(" · "),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = JetBrainsMono,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                ExecAchievementPill(pct = lEval.overallPct, band = lEval.band)
+                            }
+                        }
+                    }
                 }
             }
         }

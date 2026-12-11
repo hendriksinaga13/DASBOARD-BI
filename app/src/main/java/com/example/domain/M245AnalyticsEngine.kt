@@ -262,6 +262,7 @@ object M245AnalyticsEngine {
             keyExtractor = { it.outletNo.trim().ifEmpty { it.outlet.trim() } }
         )
         val (outAktif, outBelum, outSemua) = computeOutletMonitoring(
+            allRows = allRows,
             filteredRows = outletScopedRows,
             notYetOutlets = outletNotYet,
             outletAggregates = outletAggMap,
@@ -300,6 +301,378 @@ object M245AnalyticsEngine {
             productTable = productTable,
             activeSkuCount = activeSkus,
             activeSubbrandCount = activeSubbrands
+        )
+    }
+
+    // ═════════════════════════════════════════════════════════════════════════
+    // LAZY PER-TAB ANALYTICS PIPELINE (Base Context + On-Demand Tab Slices)
+    // ═════════════════════════════════════════════════════════════════════════
+
+    data class DashboardBaseContext(
+        val allMonths: List<String>,
+        val activePeriodWarnings: Pair<Int, String>?,
+        val availableOptions: Map<FilterDimension, List<String>>,
+        val globalFilteredRows: List<TransactionEntity>,
+        val allowedSalesmen: Set<String>,
+        val totalRowCount: Int
+    )
+
+    data class OverviewSliceData(
+        val kpi: KpiSummary,
+        val overviewBenchmark: AggregateBenchmarkSummary,
+        val dailySnapshot: DailySnapshot?,
+        val pvm: PvmAnalysis?,
+        val comparison: ComparisonSummary?,
+        val trend: TrendAnalytics,
+        val channels: List<ChannelSlice>,
+        val topSalesmen: List<RankedBarItem>,
+        val topProducts: List<RankedBarItem>,
+        val regions: List<RegionSummaryRow>,
+        val salesmanScatter: List<SalesmanScatterPoint>
+    )
+
+    data class SalesmanSliceData(
+        val salesmanKpi: KpiSummary,
+        val salesmanBenchmark: AggregateBenchmarkSummary,
+        val salesmanTable: List<SalesmanPerformanceRow>,
+        val activeSalesmanCount: Int
+    )
+
+    data class ProductSliceData(
+        val productKpi: KpiSummary,
+        val productBenchmark: AggregateBenchmarkSummary,
+        val productTable: List<ProductContributionRow>,
+        val activeSkuCount: Int,
+        val activeSubbrandCount: Int
+    )
+
+    data class OutletSliceData(
+        val outletKpi: KpiSummary,
+        val outletBenchmark: AggregateBenchmarkSummary,
+        val outletRowsAktif: List<OutletMonitoringRow>,
+        val outletRowsBelum: List<OutletMonitoringRow>,
+        val outletRowsSemua: List<OutletMonitoringRow>,
+        val notYetOutletsRaw: List<OutletMasterEntity>
+    )
+
+    fun buildBaseContext(
+        allRows: List<TransactionEntity>,
+        allMasterOutlets: List<OutletMasterEntity>,
+        filterState: FilterState,
+        knownMonths: List<String> = emptyList(),
+        cachedAvailableOptions: Map<FilterDimension, List<String>>? = null
+    ): DashboardBaseContext {
+        if (allRows.isEmpty() && allMasterOutlets.isEmpty()) {
+            return DashboardBaseContext(
+                allMonths = knownMonths,
+                activePeriodWarnings = null,
+                availableOptions = emptyMap(),
+                globalFilteredRows = emptyList(),
+                allowedSalesmen = emptySet(),
+                totalRowCount = 0
+            )
+        }
+
+        val allMonths = if (knownMonths.isNotEmpty()) {
+            knownMonths
+        } else {
+            allRows.asSequence()
+                .map { it.periode.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .sortedWith { a, b -> comparePeriods(a, b) }
+                .toList()
+        }
+
+        val effectiveActiveMonths = if (filterState.activeMonths.isNotEmpty()) {
+            filterState.activeMonths
+        } else {
+            allMonths.toSet()
+        }
+
+        val monthScopedRows = if (allMonths.isNotEmpty() && effectiveActiveMonths.isNotEmpty()) {
+            allRows.filter { effectiveActiveMonths.contains(it.periode.trim()) }
+        } else {
+            allRows
+        }
+
+        val availableOptions = cachedAvailableOptions
+            ?: EnumMapBuilder.buildFilterOptions(monthScopedRows, allMasterOutlets)
+
+        val globalFilteredRows = monthScopedRows.filter { r ->
+            UnifiedFilterEngine.matchTransaction(r, filterState)
+        }
+
+        val distinctFPeriods = allRows.asSequence()
+            .filter { it.tt == "F" && it.periode.isNotBlank() }
+            .map { it.periode.trim() }
+            .distinct()
+            .sortedWith { a, b -> comparePeriods(a, b) }
+            .toList()
+        val periodWarning = if (distinctFPeriods.size in 1..2 && knownMonths.size <= 2) {
+            distinctFPeriods.size to distinctFPeriods.joinToString(", ") { M245Formatters.formatMonthLabel(it) }
+        } else {
+            null
+        }
+
+        val allowedSalesmen = allRows.asSequence()
+            .map { it.salesman.trim() }
+            .filter { it.isNotEmpty() && it != "—" }
+            .toHashSet()
+
+        return DashboardBaseContext(
+            allMonths = allMonths,
+            activePeriodWarnings = periodWarning,
+            availableOptions = availableOptions,
+            globalFilteredRows = globalFilteredRows,
+            allowedSalesmen = allowedSalesmen,
+            totalRowCount = allRows.size
+        )
+    }
+
+    fun computeOverviewSlice(
+        base: DashboardBaseContext,
+        allRows: List<TransactionEntity>,
+        allMasterOutlets: List<OutletMasterEntity>,
+        filterState: FilterState,
+        overviewLocal: LocalFilterState,
+        pvmDim: PvmDim,
+        trendMode: TrendMode,
+        trendMetric: TrendMetric
+    ): OverviewSliceData {
+        val overviewRows = if (overviewLocal.isEmpty) {
+            base.globalFilteredRows
+        } else {
+            base.globalFilteredRows.filter { r ->
+                UnifiedFilterEngine.matchTransaction(r, filterState, overviewLocal)
+            }
+        }
+        val (overviewMasterCount, overviewNotYet) = computeMasterAndNotYet(
+            filteredRows = overviewRows,
+            masterOutlets = allMasterOutlets,
+            allowedSalesmen = base.allowedSalesmen,
+            filterState = filterState,
+            localFilter = overviewLocal
+        )
+        val kpi = computeKpiSummary(
+            rows = overviewRows,
+            masterCount = overviewMasterCount,
+            notYetCount = overviewNotYet.size
+        )
+        val dailySnapshot = computeDailySnapshot(overviewRows, kpi)
+        val pvm = computePvm(allRows, overviewRows, filterState, pvmDim)
+        val overviewBenchmark = AggregateBenchmarkEngine.computeOverallBenchmark(
+            allRows = allRows,
+            filteredRows = overviewRows,
+            globalFilter = filterState,
+            localFilter = overviewLocal
+        )
+        val comparison = if (overviewRows.isEmpty()) {
+            null
+        } else {
+            ComparisonSummary(
+                currentOmset = overviewBenchmark.currentOmset,
+                currentWeekly = overviewBenchmark.currentWeeklyOmset,
+                currentWeeks = overviewBenchmark.currentWeeks,
+                prevPeriode = overviewBenchmark.prevPeriode,
+                lastMonth = overviewBenchmark.totalLmOmset,
+                lastMonthWeeks = max(1, overviewBenchmark.lmWeeks),
+                deltaLmPct = overviewBenchmark.deltaLmPct,
+                lastYear = overviewBenchmark.totalLyOmset,
+                lastYearWeeks = max(1, overviewBenchmark.lyWeeks),
+                deltaLyPct = overviewBenchmark.deltaLyPct,
+                avg5w = overviewBenchmark.avg5wOmset,
+                delta5wPct = overviewBenchmark.delta5wPct,
+                avg13w = overviewBenchmark.avg13wOmset,
+                delta13wPct = overviewBenchmark.delta13wPct,
+                anchorLabel = overviewBenchmark.anchorLabel,
+                availableW5Count = overviewBenchmark.availableW5Count,
+                availableW13Count = overviewBenchmark.availableW13Count
+            )
+        }
+        val trend = computeTrend(overviewRows, trendMode, trendMetric)
+        val totalOverviewOmset = kpi.omset
+        val channelMap = HashMap<String, Double>()
+        for (r in overviewRows) {
+            val ch = r.channel.ifBlank { "—" }
+            channelMap[ch] = (channelMap[ch] ?: 0.0) + rowOmset(r)
+        }
+        val channels = channelMap.entries
+            .sortedByDescending { it.value }
+            .take(6)
+            .map { (label, value) ->
+                ChannelSlice(
+                    label = label,
+                    value = value,
+                    sharePct = if (totalOverviewOmset > 0) (value / totalOverviewOmset) * 100.0 else 0.0
+                )
+            }
+
+        val overviewSalesmanTable = computeSalesmanPerformance(overviewRows, totalOverviewOmset, emptyMap())
+        val topSalesmen = overviewSalesmanTable.take(8).map {
+            RankedBarItem(
+                key = it.salesman,
+                label = it.salesman,
+                subtitle = "EC ${M245Formatters.fmtDec1(it.efektifCall)} · ${it.oa} OA",
+                value = it.omset,
+                sharePct = it.sharePct
+            )
+        }
+        val salesmanScatter = computeSalesmanScatter(overviewRows)
+
+        val overviewProductTable = computeProductContribution(overviewRows, totalOverviewOmset, emptyMap())
+        val topProducts = overviewProductTable.take(8).map {
+            RankedBarItem(
+                key = it.product,
+                label = it.product,
+                subtitle = "${it.pcode} · ${M245Formatters.fmtKtn(it.qtyCarton)}",
+                value = it.omset,
+                sharePct = it.sharePct
+            )
+        }
+        val regions = computeRegions(overviewRows, totalOverviewOmset)
+
+        return OverviewSliceData(
+            kpi = kpi,
+            overviewBenchmark = overviewBenchmark,
+            dailySnapshot = dailySnapshot,
+            pvm = pvm,
+            comparison = comparison,
+            trend = trend,
+            channels = channels,
+            topSalesmen = topSalesmen,
+            topProducts = topProducts,
+            regions = regions,
+            salesmanScatter = salesmanScatter
+        )
+    }
+
+    fun computeSalesmanSlice(
+        base: DashboardBaseContext,
+        allRows: List<TransactionEntity>,
+        allMasterOutlets: List<OutletMasterEntity>,
+        filterState: FilterState,
+        salesmanLocal: LocalFilterState
+    ): SalesmanSliceData {
+        val salesmanScopedRows = if (salesmanLocal.isEmpty) {
+            base.globalFilteredRows
+        } else {
+            base.globalFilteredRows.filter { r ->
+                UnifiedFilterEngine.matchTransaction(r, filterState, salesmanLocal)
+            }
+        }
+        val (salesmanMasterCount, salesmanNotYet) = computeMasterAndNotYet(
+            filteredRows = salesmanScopedRows,
+            masterOutlets = allMasterOutlets,
+            allowedSalesmen = base.allowedSalesmen,
+            filterState = filterState,
+            localFilter = salesmanLocal
+        )
+        val salesmanKpi = computeKpiSummary(salesmanScopedRows, salesmanMasterCount, salesmanNotYet.size)
+        val (salesmanBenchmark, salesmanAggMap) = AggregateBenchmarkEngine.computeWithEntityBreakdown(
+            allRows = allRows,
+            filteredRows = salesmanScopedRows,
+            globalFilter = filterState,
+            localFilter = salesmanLocal,
+            fakturOnly = false,
+            keyExtractor = { it.salesman.ifBlank { "—" } }
+        )
+        val salesmanTable = computeSalesmanPerformance(salesmanScopedRows, salesmanKpi.omset, salesmanAggMap)
+        val activeSalesmanCount = salesmanScopedRows.asSequence()
+            .map { it.salesman }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .count()
+
+        return SalesmanSliceData(
+            salesmanKpi = salesmanKpi,
+            salesmanBenchmark = salesmanBenchmark,
+            salesmanTable = salesmanTable,
+            activeSalesmanCount = activeSalesmanCount
+        )
+    }
+
+    fun computeProductSlice(
+        base: DashboardBaseContext,
+        allRows: List<TransactionEntity>,
+        filterState: FilterState,
+        productLocal: LocalFilterState
+    ): ProductSliceData {
+        val productScopedRows = if (productLocal.isEmpty) {
+            base.globalFilteredRows
+        } else {
+            base.globalFilteredRows.filter { r ->
+                UnifiedFilterEngine.matchTransaction(r, filterState, productLocal)
+            }
+        }
+        val productKpi = computeKpiSummary(productScopedRows, 0, 0)
+        val (productBenchmark, productAggMap) = AggregateBenchmarkEngine.computeWithEntityBreakdown(
+            allRows = allRows,
+            filteredRows = productScopedRows,
+            globalFilter = filterState,
+            localFilter = productLocal,
+            fakturOnly = false,
+            keyExtractor = { it.pcode.ifBlank { it.product } }
+        )
+        val productTable = computeProductContribution(productScopedRows, productKpi.omset, productAggMap)
+        val activeSkus = productScopedRows.asSequence().map { it.pcode }.filter { it.isNotBlank() }.distinct().count()
+        val activeSubbrands = productScopedRows.asSequence().map { it.subbrand }.filter { it.isNotBlank() }.distinct().count()
+
+        return ProductSliceData(
+            productKpi = productKpi,
+            productBenchmark = productBenchmark,
+            productTable = productTable,
+            activeSkuCount = activeSkus,
+            activeSubbrandCount = activeSubbrands
+        )
+    }
+
+    fun computeOutletSlice(
+        base: DashboardBaseContext,
+        allRows: List<TransactionEntity>,
+        allMasterOutlets: List<OutletMasterEntity>,
+        filterState: FilterState,
+        outletLocal: LocalFilterState,
+        workingDaysHk: Int
+    ): OutletSliceData {
+        val outletScopedRows = if (outletLocal.isEmpty) {
+            base.globalFilteredRows
+        } else {
+            base.globalFilteredRows.filter { r ->
+                UnifiedFilterEngine.matchTransaction(r, filterState, outletLocal)
+            }
+        }
+        val (outletMasterCount, outletNotYet) = computeMasterAndNotYet(
+            filteredRows = outletScopedRows,
+            masterOutlets = allMasterOutlets,
+            allowedSalesmen = base.allowedSalesmen,
+            filterState = filterState,
+            localFilter = outletLocal
+        )
+        val outletKpi = computeKpiSummary(outletScopedRows, outletMasterCount, outletNotYet.size)
+        val (outletBenchmark, outletAggMap) = AggregateBenchmarkEngine.computeWithEntityBreakdown(
+            allRows = allRows,
+            filteredRows = outletScopedRows,
+            globalFilter = filterState,
+            localFilter = outletLocal,
+            fakturOnly = true,
+            keyExtractor = { it.outletNo.trim().ifEmpty { it.outlet.trim() } }
+        )
+        val (outAktif, outBelum, outSemua) = computeOutletMonitoring(
+            allRows = allRows,
+            filteredRows = outletScopedRows,
+            notYetOutlets = outletNotYet,
+            outletAggregates = outletAggMap,
+            workingDaysHk = workingDaysHk
+        )
+
+        return OutletSliceData(
+            outletKpi = outletKpi,
+            outletBenchmark = outletBenchmark,
+            outletRowsAktif = outAktif,
+            outletRowsBelum = outBelum,
+            outletRowsSemua = outSemua,
+            notYetOutletsRaw = outletNotYet
         )
     }
 
@@ -787,6 +1160,7 @@ object M245AnalyticsEngine {
     }
 
     private fun computeOutletMonitoring(
+        allRows: List<TransactionEntity>,
         filteredRows: List<TransactionEntity>,
         notYetOutlets: List<OutletMasterEntity>,
         outletAggregates: Map<String, EntityAggregateMetrics>,
@@ -799,14 +1173,31 @@ object M245AnalyticsEngine {
 
         val totalMinggu = max(1, (workingDaysHk / 6.0).roundToInt())
 
+        val lastOrderByKey = HashMap<String, String>()
+        for (r in allRows) {
+            if (r.tt != "F") continue
+            val key = r.outletNo.trim().ifEmpty { r.outlet.trim() }
+            val day = r.day.trim()
+            if (key.isEmpty() || day.isEmpty()) continue
+            val prev = lastOrderByKey[key]
+            if (prev == null || day > prev) {
+                lastOrderByKey[key] = day
+            }
+        }
+
         class OutHist(
             var outletNo: String = "",
             var name: String = "Tanpa Nama",
             var salesman: String = "—",
             var rayon: String = "—",
             var tipe: String = "—",
+            var kabupaten: String = "—",
+            var kecamatan: String = "—",
+            var channel: String = "—",
             var capOms: Double = 0.0,
-            var capCtn: Double = 0.0
+            var capCtn: Double = 0.0,
+            val invoices: HashSet<String> = HashSet(),
+            val skus: HashSet<String> = HashSet()
         )
 
         val outMap = LinkedHashMap<String, OutHist>()
@@ -821,12 +1212,18 @@ object M245AnalyticsEngine {
                     name = r.outlet.ifBlank { "Tanpa Nama" },
                     salesman = r.salesman,
                     rayon = r.rayon,
-                    tipe = r.tipe
+                    tipe = r.tipe,
+                    kabupaten = r.kabupaten.ifBlank { "—" },
+                    kecamatan = r.kecamatan.ifBlank { "—" },
+                    channel = r.channel.ifBlank { "—" }
                 )
             }
             h.capOms += r.amount
             val ctn = if (r.netCarton.isFinite()) r.netCarton else r.qtyCarton
             if (ctn.isFinite()) h.capCtn += ctn
+            if (r.invoice.isNotBlank()) h.invoices.add(r.invoice.trim())
+            val skuKey = r.pcode.ifBlank { r.product }.trim()
+            if (skuKey.isNotEmpty()) h.skus.add(skuKey)
         }
 
         for (o in notYetOutlets) {
@@ -839,7 +1236,10 @@ object M245AnalyticsEngine {
                     name = o.outlet.ifBlank { "Tanpa Nama" },
                     salesman = o.salesman,
                     rayon = o.rayon,
-                    tipe = o.tipe
+                    tipe = o.tipe,
+                    kabupaten = o.kabupaten.ifBlank { "—" },
+                    kecamatan = o.kecamatan.ifBlank { "—" },
+                    channel = o.channel.ifBlank { "—" }
                 )
             }
         }
@@ -878,7 +1278,13 @@ object M245AnalyticsEngine {
                 tgtCtn = tgtMonthlyCtn,
                 capaiCtn = h.capCtn,
                 gapCtn = h.capCtn - tgtMonthlyCtn,
-                isNotYet = notYetKeys.contains(key)
+                isNotYet = notYetKeys.contains(key),
+                kabupaten = h.kabupaten,
+                kecamatan = h.kecamatan,
+                channel = h.channel,
+                lastOrderDate = lastOrderByKey[key].orEmpty(),
+                invoiceCount = h.invoices.size,
+                skuCount = h.skus.size
             )
         }.sortedWith(compareByDescending<OutletMonitoringRow> { it.capaiOms }.thenByDescending { it.tgtOms })
 
@@ -1064,6 +1470,135 @@ object M245AnalyticsEngine {
             lifetimeOutlets = if (matched.isNotEmpty()) 1 else 0,
             lifetimeReturn = grossR,
             recentTransactions = matched.sortedByDescending { it.day }.take(100)
+        )
+    }
+
+    fun buildOutletProfileDetail(
+        allRows: List<TransactionEntity>,
+        masterOutlets: List<OutletMasterEntity>,
+        monitoringRows: List<OutletMonitoringRow>,
+        outletKeyOrName: String
+    ): OutletProfileDetail {
+        val query = outletKeyOrName.trim()
+        val mon = monitoringRows.firstOrNull {
+            it.key.equals(query, ignoreCase = true) ||
+                it.outletNo.equals(query, ignoreCase = true) ||
+                it.name.equals(query, ignoreCase = true)
+        }
+        val master = masterOutlets.firstOrNull {
+            val mk = it.outletNo.trim().ifEmpty { it.outlet.trim() }
+            mk.equals(mon?.key ?: query, ignoreCase = true) ||
+                it.outletNo.equals(query, ignoreCase = true) ||
+                it.outlet.equals(query, ignoreCase = true)
+        }
+        val targetNo = mon?.outletNo?.trim().orEmpty().ifBlank { master?.outletNo?.trim().orEmpty() }
+        val targetName = mon?.name?.trim().orEmpty().ifBlank { master?.outlet?.trim().orEmpty() }
+
+        val matched = allRows.filter { r ->
+            val rk = r.outletNo.trim().ifEmpty { r.outlet.trim() }
+            (mon != null && rk.equals(mon.key, ignoreCase = true)) ||
+                (targetNo.isNotBlank() && r.outletNo.trim().equals(targetNo, ignoreCase = true)) ||
+                (targetName.isNotBlank() && r.outlet.trim().equals(targetName, ignoreCase = true)) ||
+                r.outlet.trim().equals(query, ignoreCase = true) ||
+                r.outletNo.trim().equals(query, ignoreCase = true)
+        }
+
+        var omset = 0.0
+        var grossR = 0.0
+        var carton = 0.0
+        val invoices = HashSet<String>()
+        var lastOrderDate = ""
+
+        val monthMap = HashMap<String, Double>()
+        class SkuAcc(val pcode: String, val product: String, val subbrand: String) {
+            var oms = 0.0
+            var ctn = 0.0
+        }
+        val skuMap = HashMap<String, SkuAcc>()
+
+        for (r in matched) {
+            val rowOms = rowOmset(r)
+            omset += rowOms
+            if (r.netCarton.isFinite()) carton += r.netCarton
+            if (r.tt == "F") {
+                if (r.invoice.isNotBlank()) invoices.add(r.invoice.trim())
+                if (r.day.isNotBlank() && r.day > lastOrderDate) lastOrderDate = r.day
+            } else if (r.tt == "R") {
+                grossR += r.amount
+            }
+
+            val periodKey = r.periode.trim().ifBlank { r.day.take(7) }
+            if (periodKey.isNotBlank()) {
+                monthMap[periodKey] = (monthMap[periodKey] ?: 0.0) + rowOms
+            }
+
+            val sKey = r.pcode.ifBlank { r.product }.trim()
+            if (sKey.isNotEmpty()) {
+                val acc = skuMap.getOrPut(sKey) { SkuAcc(r.pcode, r.product.ifBlank { sKey }, r.subbrand) }
+                acc.oms += rowOms
+                if (r.netCarton.isFinite()) acc.ctn += r.netCarton
+            }
+        }
+
+        val monthlyTrend = monthMap.entries
+            .sortedWith { a, b -> comparePeriods(a.key, b.key) }
+            .takeLast(6)
+            .map { (k, v) ->
+                TrendPoint(key = k, label = M245Formatters.formatMonthLabel(k), value = v)
+            }
+
+        val totalPositiveSkuOms = skuMap.values.sumOf { if (it.oms > 0.0) it.oms else 0.0 }
+        val topSkus = skuMap.values
+            .sortedByDescending { it.oms }
+            .take(10)
+            .map { acc ->
+                OutletTopSku(
+                    pcode = acc.pcode,
+                    product = acc.product,
+                    subbrand = acc.subbrand,
+                    qtyCarton = acc.ctn,
+                    omset = acc.oms,
+                    sharePct = if (totalPositiveSkuOms > 0.0) (acc.oms / totalPositiveSkuOms) * 100.0 else 0.0
+                )
+            }
+
+        val sample = matched.firstOrNull()
+        val resolvedNo = targetNo.ifBlank { sample?.outletNo.orEmpty() }
+        val resolvedName = targetName.ifBlank { sample?.outlet.orEmpty().ifBlank { query } }
+        val resolvedKey = mon?.key ?: resolvedNo.ifBlank { resolvedName }
+
+        return OutletProfileDetail(
+            key = resolvedKey,
+            outletNo = resolvedNo,
+            name = resolvedName,
+            salesman = mon?.salesman?.takeIf { it != "—" }
+                ?: master?.salesman?.takeIf { it != "—" }
+                ?: sample?.salesman ?: "—",
+            rayon = mon?.rayon?.takeIf { it != "—" }
+                ?: master?.rayon?.takeIf { it != "—" }
+                ?: sample?.rayon ?: "—",
+            kabupaten = mon?.kabupaten?.takeIf { it != "—" }
+                ?: master?.kabupaten?.takeIf { it != "—" }
+                ?: sample?.kabupaten ?: "—",
+            kecamatan = mon?.kecamatan?.takeIf { it != "—" }
+                ?: master?.kecamatan?.takeIf { it != "—" }
+                ?: sample?.kecamatan ?: "—",
+            channel = mon?.channel?.takeIf { it != "—" }
+                ?: master?.channel?.takeIf { it != "—" }
+                ?: sample?.channel ?: "—",
+            tipe = mon?.tipe?.takeIf { it != "—" }
+                ?: master?.tipe?.takeIf { it != "—" }
+                ?: sample?.tipe ?: "—",
+            kreditLimit = master?.kreditLimit ?: 0.0,
+            monitoring = mon,
+            lifetimeOmset = omset,
+            lifetimeCarton = carton,
+            lifetimeInvoices = invoices.size,
+            lifetimeReturn = grossR,
+            lastOrderDate = lastOrderDate.ifBlank { mon?.lastOrderDate.orEmpty() },
+            monthlyTrend = monthlyTrend,
+            topSkus = topSkus,
+            recentTransactions = matched.sortedByDescending { it.day }.take(60)
         )
     }
 

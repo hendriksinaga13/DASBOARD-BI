@@ -1,6 +1,7 @@
 package com.example.domain.settings
 
 import com.example.data.local.OutletMasterEntity
+import com.example.data.local.ProductMasterEntity
 import com.example.data.local.SettingConfigEntity
 import com.example.data.local.TransactionEntity
 import com.example.domain.M245AnalyticsEngine
@@ -42,8 +43,8 @@ enum class SettingModule(
         key = "MUST_HAVE",
         title = "Must Have SKU",
         shortTitle = "Must Have",
-        subtitle = "Wajib SKU/Subbrand per tipe outlet, batas min qty & merge pcode",
-        isImplemented = false
+        subtitle = "Wajib SKU/Subbrand per tipe outlet, min N dari M, Merge PCode & satuan CTN/RCG/PCS/Rp",
+        isImplemented = true
     ),
     PRODUK_FOKUS(
         key = "PRODUK_FOKUS",
@@ -302,7 +303,8 @@ object SharedRuleEngine {
     fun buildCatalog(
         transactions: List<TransactionEntity>,
         masterOutlets: List<OutletMasterEntity>,
-        savedConfigs: List<SettingConfigEntity>
+        savedConfigs: List<SettingConfigEntity>,
+        productMaster: List<ProductMasterEntity> = emptyList()
     ): SharedCatalog {
         val periodSet = LinkedHashSet<String>()
         val salesmanRayon = HashMap<String, String>()
@@ -357,6 +359,34 @@ object SharedRuleEngine {
                     val pm = subProdMap.getOrPut(sub) { LinkedHashMap() }
                     if (!pm.containsKey(key)) pm[key] = prodItem
                 }
+            }
+        }
+
+        // Merge imported Master Data Produk (product_master) so SKUs are available even before LBP upload
+        for (p in productMaster) {
+            val prodName = p.productName.trim()
+            if (prodName.isEmpty() || prodName == "—") continue
+            val div = p.divisi.trim()
+            val sub = p.subbrand.trim()
+            if (div.isNotEmpty() && div != "—") {
+                divisiSet.add(div)
+                if (sub.isNotEmpty() && sub != "—") {
+                    divisiSubMap.getOrPut(div) { HashSet() }.add(sub)
+                }
+            }
+            if (sub.isNotEmpty() && sub != "—") subbrandSet.add(sub)
+
+            val key = p.pcode.trim().ifEmpty { prodName }
+            val prodItem = ProductCatalogItem(
+                pcode = p.pcode.trim(),
+                name = prodName,
+                subbrand = sub.ifBlank { "—" },
+                divisi = div.ifBlank { "—" },
+                kemasan = p.kemasan.trim()
+            )
+            productMap[key] = prodItem
+            if (sub.isNotEmpty() && sub != "—") {
+                subProdMap.getOrPut(sub) { LinkedHashMap() }[key] = prodItem
             }
         }
 

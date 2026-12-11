@@ -40,6 +40,40 @@ data class NplSalesmanBreakdown(
     val coveragePct: Double
 )
 
+enum class NplTrendMode(val label: String) {
+    MONTHLY("Bulanan"),
+    CUMULATIVE("Kumulatif")
+}
+
+data class NplMonthlyTrendPoint(
+    val monthKey: String,
+    val monthLabel: String,
+    val monthlyOa: Int,
+    val monthlyRepeatOrder: Int,
+    val monthlyCarton: Double,
+    val monthlyOmset: Double,
+    val cumulativeOa: Int,
+    val cumulativeRepeatOrder: Int,
+    val cumulativeCarton: Double,
+    val cumulativeOmset: Double
+) {
+    fun oa(mode: NplTrendMode): Int = if (mode == NplTrendMode.MONTHLY) monthlyOa else cumulativeOa
+
+    fun repeatOrder(mode: NplTrendMode): Int =
+        if (mode == NplTrendMode.MONTHLY) monthlyRepeatOrder else cumulativeRepeatOrder
+
+    fun carton(mode: NplTrendMode): Double =
+        if (mode == NplTrendMode.MONTHLY) monthlyCarton else cumulativeCarton
+
+    fun omset(mode: NplTrendMode): Double =
+        if (mode == NplTrendMode.MONTHLY) monthlyOmset else cumulativeOmset
+
+    fun repeatRatePct(mode: NplTrendMode): Double {
+        val currentOa = oa(mode)
+        return if (currentOa > 0) (repeatOrder(mode).toDouble() / currentOa.toDouble()) * 100.0 else 0.0
+    }
+}
+
 data class NplRuleEvaluation(
     val rule: NplRule,
     val hkRealized: Int,
@@ -57,7 +91,8 @@ data class NplRuleEvaluation(
     val cartonAchievement: SharedAchievementResult,
     val overallPct: Double,
     val overallBand: AchievementBand,
-    val salesmanBreakdowns: List<NplSalesmanBreakdown>
+    val salesmanBreakdowns: List<NplSalesmanBreakdown>,
+    val monthlyTrend: List<NplMonthlyTrendPoint> = emptyList()
 )
 
 object NplRuleEngine {
@@ -270,6 +305,8 @@ object NplRuleEngine {
                 .thenByDescending { it.actualCarton }
         )
 
+        val monthlyTrend = buildMonthlyTrend(rule = rule, matched = matched)
+
         return NplRuleEvaluation(
             rule = rule,
             hkRealized = hkReal,
@@ -287,8 +324,230 @@ object NplRuleEngine {
             cartonAchievement = ctnAch,
             overallPct = overallPct,
             overallBand = overallBand,
-            salesmanBreakdowns = breakdowns
+            salesmanBreakdowns = breakdowns,
+            monthlyTrend = monthlyTrend
         )
+    }
+
+    fun aggregateMonthlyTrend(evaluations: List<NplRuleEvaluation>): List<NplMonthlyTrendPoint> {
+        if (evaluations.isEmpty()) return emptyList()
+        if (evaluations.size == 1) return evaluations.first().monthlyTrend
+
+        val allMonthKeys = sortedSetOf<String>()
+        val evalMaps = evaluations.map { ev ->
+            val map = LinkedHashMap<String, NplMonthlyTrendPoint>(ev.monthlyTrend.size)
+            for (pt in ev.monthlyTrend) {
+                allMonthKeys.add(pt.monthKey)
+                map[pt.monthKey] = pt
+            }
+            ev to map
+        }
+        if (allMonthKeys.isEmpty()) return emptyList()
+
+        return allMonthKeys.map { monthKey ->
+            var sumMonthlyOa = 0
+            var sumMonthlyRo = 0
+            var sumMonthlyCtn = 0.0
+            var sumMonthlyOmset = 0.0
+
+            var sumCumOa = 0
+            var sumCumRo = 0
+            var sumCumCtn = 0.0
+            var sumCumOmset = 0.0
+
+            for ((ev, ptMap) in evalMaps) {
+                val exact = ptMap[monthKey]
+                if (exact != null) {
+                    sumMonthlyOa += exact.monthlyOa
+                    sumMonthlyRo += exact.monthlyRepeatOrder
+                    sumMonthlyCtn += exact.monthlyCarton
+                    sumMonthlyOmset += exact.monthlyOmset
+
+                    sumCumOa += exact.cumulativeOa
+                    sumCumRo += exact.cumulativeRepeatOrder
+                    sumCumCtn += exact.cumulativeCarton
+                    sumCumOmset += exact.cumulativeOmset
+                } else {
+                    // Jika proyek NPL selesai sebelum bulan ini, pertahankan capaian kumulatif terakhirnya
+                    val lastBefore = ev.monthlyTrend.lastOrNull { it.monthKey < monthKey }
+                    if (lastBefore != null) {
+                        sumCumOa += lastBefore.cumulativeOa
+                        sumCumRo += lastBefore.cumulativeRepeatOrder
+                        sumCumCtn += lastBefore.cumulativeCarton
+                        sumCumOmset += lastBefore.cumulativeOmset
+                    }
+                }
+            }
+
+            NplMonthlyTrendPoint(
+                monthKey = monthKey,
+                monthLabel = formatMonthLabel(monthKey),
+                monthlyOa = sumMonthlyOa,
+                monthlyRepeatOrder = sumMonthlyRo,
+                monthlyCarton = sumMonthlyCtn,
+                monthlyOmset = sumMonthlyOmset,
+                cumulativeOa = sumCumOa,
+                cumulativeRepeatOrder = sumCumRo,
+                cumulativeCarton = sumCumCtn,
+                cumulativeOmset = sumCumOmset
+            )
+        }
+    }
+
+    private fun buildMonthlyTrend(
+        rule: NplRule,
+        matched: List<TransactionEntity>
+    ): List<NplMonthlyTrendPoint> {
+        val rowsByMonth = LinkedHashMap<String, MutableList<TransactionEntity>>()
+        val monthKeys = sortedSetOf<String>()
+
+        for (m in enumerateMonthKeys(rule.startDate, rule.endDate)) {
+            monthKeys.add(m)
+        }
+        for (row in matched) {
+            val mk = extractMonthKey(row) ?: continue
+            monthKeys.add(mk)
+            rowsByMonth.getOrPut(mk) { ArrayList() }.add(row)
+        }
+        if (monthKeys.isEmpty()) return emptyList()
+
+        val cumOutletCarton = HashMap<String, Double>()
+        val cumOutletInvoices = HashMap<String, HashSet<String>>()
+        val priorQualifiedOutlets = HashSet<String>()
+        var cumCarton = 0.0
+        var cumOmset = 0.0
+
+        val points = ArrayList<NplMonthlyTrendPoint>(monthKeys.size)
+        for (mk in monthKeys) {
+            val monthRows = rowsByMonth[mk].orEmpty()
+            var mOmset = 0.0
+            var mCarton = 0.0
+            val mOutletCarton = HashMap<String, Double>()
+            val mOutletInvoices = HashMap<String, HashSet<String>>()
+
+            for (r in monthRows) {
+                val omset = SharedRuleEngine.extractRowMetric(r, SharedMetricUnit.RP)
+                mOmset += omset
+                if (r.netCarton.isFinite()) {
+                    mCarton += r.netCarton
+                }
+                if (r.tt != "F") continue
+
+                val oKey = r.outletKey.trim()
+                if (oKey.isEmpty()) continue
+                val ctn = if (r.netCarton.isFinite()) abs(r.netCarton) else 0.0
+                mOutletCarton[oKey] = (mOutletCarton[oKey] ?: 0.0) + ctn
+                cumOutletCarton[oKey] = (cumOutletCarton[oKey] ?: 0.0) + ctn
+
+                val inv = r.invoice.trim()
+                if (inv.isNotEmpty()) {
+                    mOutletInvoices.getOrPut(oKey) { HashSet() }.add(inv)
+                    cumOutletInvoices.getOrPut(oKey) { HashSet() }.add(inv)
+                }
+            }
+
+            cumOmset += mOmset
+            cumCarton += mCarton
+
+            // Bulanan murni: toko yang memenuhi batas min karton di bulan M (atau toko kembali yang sudah sah)
+            val mQualified = mOutletCarton.entries
+                .filter { (oKey, ctn) ->
+                    ctn >= rule.minCartonPerOutlet ||
+                        (priorQualifiedOutlets.contains(oKey) && (cumOutletCarton[oKey] ?: 0.0) >= rule.minCartonPerOutlet)
+                }
+                .map { it.key }
+                .toSet()
+
+            val mOa = mQualified.size
+            val mRo = mQualified.count { oKey ->
+                val invCountThisMonth = mOutletInvoices[oKey]?.size ?: 0
+                val isReturningBuyer = priorQualifiedOutlets.contains(oKey)
+                invCountThisMonth >= 2 || isReturningBuyer
+            }
+
+            // Kumulatif launching: akumulasi sejak awal periode launching s/d bulan M
+            val cumQualified = cumOutletCarton.entries
+                .filter { it.value >= rule.minCartonPerOutlet }
+                .map { it.key }
+                .toSet()
+
+            val cOa = cumQualified.size
+            val cRo = cumQualified.count { (cumOutletInvoices[it]?.size ?: 0) >= 2 }
+
+            priorQualifiedOutlets.addAll(cumQualified)
+
+            points.add(
+                NplMonthlyTrendPoint(
+                    monthKey = mk,
+                    monthLabel = formatMonthLabel(mk),
+                    monthlyOa = mOa,
+                    monthlyRepeatOrder = mRo,
+                    monthlyCarton = mCarton,
+                    monthlyOmset = mOmset,
+                    cumulativeOa = cOa,
+                    cumulativeRepeatOrder = cRo,
+                    cumulativeCarton = cumCarton,
+                    cumulativeOmset = cumOmset
+                )
+            )
+        }
+        return points
+    }
+
+    private fun extractMonthKey(row: TransactionEntity): String? {
+        val day = row.day.trim()
+        if (day.length >= 7 && day[4] == '-') {
+            val mk = day.substring(0, 7)
+            if (isValidMonthKey(mk)) return mk
+        }
+        val periode = row.periode.trim()
+        if (periode.length >= 7 && periode[4] == '-') {
+            val mk = periode.substring(0, 7)
+            if (isValidMonthKey(mk)) return mk
+        }
+        return null
+    }
+
+    private fun enumerateMonthKeys(startDate: String, endDate: String): List<String> {
+        val startMk = startDate.trim().take(7)
+        val endMk = endDate.trim().take(7)
+        if (!isValidMonthKey(startMk) || !isValidMonthKey(endMk)) return emptyList()
+
+        val sy = startMk.substring(0, 4).toIntOrNull() ?: return emptyList()
+        val sm = startMk.substring(5, 7).toIntOrNull() ?: return emptyList()
+        val ey = endMk.substring(0, 4).toIntOrNull() ?: return emptyList()
+        val em = endMk.substring(5, 7).toIntOrNull() ?: return emptyList()
+        if (sm !in 1..12 || em !in 1..12) return emptyList()
+
+        val startTotal = sy * 12 + (sm - 1)
+        val endTotal = ey * 12 + (em - 1)
+        if (endTotal < startTotal) return listOf(startMk)
+
+        // Batasi aman maksimal 36 bulan agar rentang ekstrem tetap ringan dirender
+        val clampedEnd = minOf(endTotal, startTotal + 35)
+        val result = ArrayList<String>(clampedEnd - startTotal + 1)
+        for (m in startTotal..clampedEnd) {
+            val y = m / 12
+            val mo = (m % 12) + 1
+            result.add(String.format("%04d-%02d", y, mo))
+        }
+        return result
+    }
+
+    private fun isValidMonthKey(key: String): Boolean {
+        if (key.length != 7 || key[4] != '-') return false
+        val y = key.substring(0, 4).toIntOrNull() ?: return false
+        val m = key.substring(5, 7).toIntOrNull() ?: return false
+        return y in 2000..2100 && m in 1..12
+    }
+
+    private fun formatMonthLabel(monthKey: String): String {
+        if (!isValidMonthKey(monthKey)) return monthKey
+        val months = arrayOf("Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des")
+        val y = monthKey.substring(2, 4)
+        val m = monthKey.substring(5, 7).toIntOrNull() ?: return monthKey
+        val name = months.getOrElse(m - 1) { monthKey.substring(5, 7) }
+        return "$name $y"
     }
 
     private fun jsonSet(arr: JSONArray?): Set<String> {

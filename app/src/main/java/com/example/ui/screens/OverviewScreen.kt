@@ -43,9 +43,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.domain.AppTab
+import com.example.domain.BusinessInsightItem
 import com.example.domain.ComparisonSummary
 import com.example.domain.DailySnapshot
 import com.example.domain.DashboardUiState
+import com.example.domain.DailyActivityAnalytics
 import com.example.domain.FilterDimension
 import com.example.domain.FilterScope
 import com.example.domain.KpiSummary
@@ -58,12 +60,17 @@ import com.example.domain.SalesmanChartType
 import com.example.domain.TrendAnalytics
 import com.example.domain.TrendMetric
 import com.example.domain.TrendMode
+import com.example.domain.settings.NplRuleEvaluation
 import com.example.ui.components.BiKpiCard
 import com.example.ui.components.BiSectionCard
 import com.example.ui.components.ChannelDonutChart
 import com.example.ui.components.DeltaPill
 import com.example.ui.components.EmptyDashboardState
+import com.example.ui.components.HomeDailyActivityCard
+import com.example.ui.components.HomeInsightSummaryCard
+import com.example.ui.components.HomeStockCard
 import com.example.ui.components.KpiAccent
+import com.example.ui.components.NplMonthlyTrendCard
 import com.example.ui.components.RankedHorizontalBarList
 import com.example.ui.components.SalesmanProductivityChart
 import com.example.ui.components.ScreenLocalFilterStrip
@@ -75,6 +82,8 @@ import com.example.ui.theme.LocalBiColors
 @Composable
 fun OverviewScreen(
     uiState: DashboardUiState,
+    nplEvaluations: List<NplRuleEvaluation>,
+    onOpenNplSettings: () -> Unit,
     onOpenFilePicker: () -> Unit,
     onLoadDemoData: () -> Unit,
     onPvmDimChange: (PvmDim) -> Unit,
@@ -85,9 +94,20 @@ fun OverviewScreen(
     onNavigateTab: (AppTab) -> Unit,
     onOpenLocalDimension: (FilterDimension) -> Unit,
     onResetLocalFilter: () -> Unit,
+    onRemoveLocalDimension: (FilterDimension) -> Unit = {},
+    onPromoteLocalToGlobal: () -> Unit = {},
+    onOpenGlobalFilter: () -> Unit = {},
+    onInsightClick: (BusinessInsightItem) -> Unit = {},
+    onOpenAllInsights: () -> Unit = {},
+    onOpenDailyActivity: () -> Unit = {},
+    onAddDailyActivity: (String?) -> Unit = {},
+    onShareDailyActivity: () -> Unit = {},
+    onOpenStockCard: () -> Unit = {},
+    onCreateStockCard: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val computed = uiState.computed
+    val dailyCategories = DailyActivityAnalytics.mergeCategories(uiState.dailyActivityCategories)
     val bi = LocalBiColors.current
     val localFilter = uiState.localFilters[FilterScope.OVERVIEW] ?: LocalFilterState()
 
@@ -95,10 +115,26 @@ fun OverviewScreen(
         modifier = modifier
             .fillMaxSize()
             .testTag("overview_screen_list"),
-        contentPadding = PaddingValues(14.dp),
+        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 92.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         if (computed.totalRowCount == 0 && uiState.files.isEmpty()) {
+            item(key = "overview_empty_daily_activity") {
+                HomeDailyActivityCard(
+                    summary = uiState.dailyActivitySummary,
+                    categories = dailyCategories,
+                    onOpenDailyActivity = onOpenDailyActivity,
+                    onAddActivity = onAddDailyActivity,
+                    onShareToBoss = onShareDailyActivity
+                )
+            }
+            item(key = "overview_empty_stock_card") {
+                HomeStockCard(
+                    summary = uiState.stockCardSummary,
+                    onOpenStockCard = onOpenStockCard,
+                    onCreateStockCard = onCreateStockCard
+                )
+            }
             item(key = "empty_state") {
                 EmptyDashboardState(
                     onOpenFilePicker = onOpenFilePicker,
@@ -114,7 +150,28 @@ fun OverviewScreen(
                 globalFilter = uiState.filterState,
                 localFilter = localFilter,
                 onOpenDimension = onOpenLocalDimension,
-                onResetLocal = onResetLocalFilter
+                onResetLocal = onResetLocalFilter,
+                onRemoveLocalDimension = onRemoveLocalDimension,
+                onPromoteToGlobal = onPromoteLocalToGlobal,
+                onOpenGlobalFilter = onOpenGlobalFilter
+            )
+        }
+
+        item(key = "overview_home_daily_activity") {
+            HomeDailyActivityCard(
+                summary = uiState.dailyActivitySummary,
+                categories = dailyCategories,
+                onOpenDailyActivity = onOpenDailyActivity,
+                onAddActivity = onAddDailyActivity,
+                onShareToBoss = onShareDailyActivity
+            )
+        }
+
+        item(key = "overview_home_stock_card") {
+            HomeStockCard(
+                summary = uiState.stockCardSummary,
+                onOpenStockCard = onOpenStockCard,
+                onCreateStockCard = onCreateStockCard
             )
         }
 
@@ -150,6 +207,17 @@ fun OverviewScreen(
                         }
                     }
                 }
+            }
+        }
+
+        if (uiState.insightSummary.totalCount > 0) {
+            item(key = "overview_home_insight") {
+                HomeInsightSummaryCard(
+                    insights = uiState.insights,
+                    summary = uiState.insightSummary,
+                    onInsightClick = onInsightClick,
+                    onOpenAllInsights = onOpenAllInsights
+                )
             }
         }
 
@@ -197,6 +265,15 @@ fun OverviewScreen(
                 trendMode = uiState.trendMode,
                 onTrendMetricChange = onTrendMetricChange,
                 onTrendModeChange = onTrendModeChange
+            )
+        }
+
+        item(key = "overview_npl_monthly_trend") {
+            NplMonthlyTrendCard(
+                evaluations = nplEvaluations,
+                onOpenNplSettings = onOpenNplSettings,
+                testTagPrefix = "overview_npl_trend",
+                showEmptyPrompt = true
             )
         }
 

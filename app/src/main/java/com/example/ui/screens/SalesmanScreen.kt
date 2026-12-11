@@ -18,12 +18,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -54,7 +57,9 @@ import com.example.ui.components.BiKpiCard
 import com.example.ui.components.BiSectionCard
 import com.example.ui.components.EmptyDashboardState
 import com.example.ui.components.KpiAccent
+import com.example.ui.components.LazyLoadMoreFooter
 import com.example.ui.components.ScreenLocalFilterStrip
+import com.example.ui.components.rememberAutoInfiniteScroll
 import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.LocalBiColors
 
@@ -66,9 +71,13 @@ private enum class SalesmanSortCol {
 fun SalesmanScreen(
     uiState: DashboardUiState,
     onExportCsv: () -> Unit,
+    onOpenSalesmanReport: (String?) -> Unit = {},
     onOpenEntityDetail: (FilterDimension, String) -> Unit,
     onOpenLocalDimension: (FilterDimension) -> Unit,
     onResetLocalFilter: () -> Unit,
+    onRemoveLocalDimension: (FilterDimension) -> Unit = {},
+    onPromoteLocalToGlobal: () -> Unit = {},
+    onOpenGlobalFilter: () -> Unit = {},
     onOpenFilePicker: () -> Unit,
     onLoadDemoData: () -> Unit,
     modifier: Modifier = Modifier
@@ -109,6 +118,18 @@ fun SalesmanScreen(
         else computed.salesmanTable.sortedWith(comparator)
     }
 
+    val listState = rememberLazyListState()
+    val paging = rememberAutoInfiniteScroll(
+        listState = listState,
+        totalCount = sortedRows.size,
+        resetKey = Triple(sortedRows.size, sortCol, sortDesc),
+        initialPageSize = 35,
+        pageSize = 35
+    )
+    val visibleRows = remember(sortedRows, paging.visibleCount) {
+        sortedRows.take(paging.visibleCount)
+    }
+
     fun toggleSort(col: SalesmanSortCol) {
         if (sortCol == col) {
             sortDesc = !sortDesc
@@ -119,10 +140,11 @@ fun SalesmanScreen(
     }
 
     LazyColumn(
+        state = listState,
         modifier = modifier
             .fillMaxSize()
             .testTag("salesman_screen_list"),
-        contentPadding = PaddingValues(14.dp),
+        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 92.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item(key = "salesman_local_filter") {
@@ -131,7 +153,10 @@ fun SalesmanScreen(
                 globalFilter = uiState.filterState,
                 localFilter = localFilter,
                 onOpenDimension = onOpenLocalDimension,
-                onResetLocal = onResetLocalFilter
+                onResetLocal = onResetLocalFilter,
+                onRemoveLocalDimension = onRemoveLocalDimension,
+                onPromoteToGlobal = onPromoteLocalToGlobal,
+                onOpenGlobalFilter = onOpenGlobalFilter
             )
         }
 
@@ -184,13 +209,25 @@ fun SalesmanScreen(
                 title = "Tabel Performa Salesman (${sortedRows.size})",
                 subtitle = "Ketuk judul kolom untuk mengurutkan · Ketuk baris untuk detail",
                 headerAction = {
-                    OutlinedButton(
-                        onClick = onExportCsv,
-                        modifier = Modifier.testTag("export_salesman_csv_button")
-                    ) {
-                        Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text("CSV")
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Button(
+                            onClick = { onOpenSalesmanReport(null) },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier.testTag("open_salesman_report_button")
+                        ) {
+                            Icon(Icons.Default.Description, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Laporan")
+                        }
+                        OutlinedButton(
+                            onClick = onExportCsv,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier.testTag("export_salesman_csv_button")
+                        ) {
+                            Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("CSV")
+                        }
                     }
                 }
             ) {
@@ -236,7 +273,7 @@ fun SalesmanScreen(
             }
         }
 
-        itemsIndexed(sortedRows, key = { _, item -> item.salesman }) { index, row ->
+        itemsIndexed(visibleRows, key = { _, item -> item.salesman }) { index, row ->
             Surface(
                 color = if (index % 2 == 1) bi.tableAltRowBg else MaterialTheme.colorScheme.surface,
                 shape = RoundedCornerShape(8.dp),
@@ -276,6 +313,15 @@ fun SalesmanScreen(
                     MonoTableCell(M245Formatters.fmtInt(row.invoices), 76.dp)
                 }
             }
+        }
+
+        item(key = "salesman_load_more") {
+            LazyLoadMoreFooter(
+                loadedCount = visibleRows.size,
+                totalCount = sortedRows.size,
+                isLoadingMore = paging.isLoadingMore,
+                itemLabel = "salesman"
+            )
         }
     }
 }

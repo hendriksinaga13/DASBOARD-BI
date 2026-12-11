@@ -107,3 +107,266 @@ data class SettingConfigEntity(
     val updatedAt: Long = System.currentTimeMillis()
 )
 
+@Entity(
+    tableName = "db_transfer_logs",
+    indices = [Index(value = ["createdAt"])]
+)
+data class DbTransferLogEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val direction: String,      // "IMPORT" or "EXPORT"
+    val fileName: String,
+    val sourceFormat: String,   // "SQLITE_M245", "SQLITE_EXTERNAL", "JSON_SNAPSHOT"
+    val transferMode: String,   // "MERGE", "REPLACE", "BACKUP"
+    val transactionCount: Int,
+    val outletCount: Int,
+    val settingCount: Int,
+    val configCount: Int,
+    val sizeBytes: Long,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "outlet_followups",
+    indices = [
+        Index(value = ["status"]),
+        Index(value = ["isPriority"])
+    ]
+)
+data class OutletFollowUpEntity(
+    @PrimaryKey val outletKey: String,
+    val outletNo: String = "",
+    val outletName: String = "",
+    val salesman: String = "—",
+    val status: String = "NONE",      // "NONE", "PRIORITAS", "DIKUNJUNGI", "JANJI_ORDER", "SELESAI"
+    val isPriority: Boolean = false,
+    val note: String = "",
+    val nextVisitDate: String = "",
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "competitor_surveys",
+    indices = [
+        Index(value = ["surveyDate"]),
+        Index(value = ["outletKey"]),
+        Index(value = ["competitorBrand"])
+    ]
+)
+data class CompetitorSurveyEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val surveyDate: String,               // YYYY-MM-DD
+    val outletKey: String = "",
+    val outletNo: String = "",
+    val outletName: String,
+    val salesman: String = "—",
+    val rayon: String = "—",
+    val kabupaten: String = "—",
+    val competitorBrand: String,
+    val competitorProduct: String,
+    val ownProductRef: String = "",
+    val competitorPrice: Double = 0.0,
+    val ownPrice: Double = 0.0,
+    val priceUnit: String = "KARTON",     // "PCS", "RENCENG", "PACK", "KARTON"
+    val promoType: String = "TIDAK_ADA",  // "TIDAK_ADA", "DISKON_HARGA", "BONUS_BARANG", "DISPLAY_SEWA", "PROGRAM_POIN", "LAINNYA"
+    val promoDetail: String = "",
+    val stockStatus: String = "NORMAL",   // "MELIMPAH", "NORMAL", "MENIPIS", "KOSONG"
+    val shelfVisibility: String = "SEIMBANG", // "DOMINAN", "SEIMBANG", "MINIM"
+    val threatLevel: String = "SEDANG",   // "TINGGI", "SEDANG", "RENDAH"
+    val notes: String = "",
+    val photoPath: String = "",
+    val gpsLat: Double? = null,
+    val gpsLng: Double? = null,
+    val gpsAccuracyMeters: Float? = null,
+    val gpsAltitudeMeters: Double? = null,
+    val compassDegrees: Float? = null,
+    val gpsAddress: String = "",
+    val gpsCapturedAt: Long = 0L,
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "insight_actions",
+    indices = [
+        Index(value = ["status"]),
+        Index(value = ["category"])
+    ]
+)
+data class InsightActionEntity(
+    @PrimaryKey val insightKey: String,
+    val category: String = "PENJUALAN",
+    val severity: String = "PERHATIAN",
+    val title: String = "",
+    val status: String = "OPEN",
+    val note: String = "",
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "filter_presets",
+    indices = [
+        Index(value = ["isLastUsed"]),
+        Index(value = ["updatedAt"])
+    ]
+)
+data class FilterPresetEntity(
+    @PrimaryKey val presetId: String,
+    val name: String,
+    val isLastUsed: Boolean = false,
+    val payloadJson: String = "{}",
+    val activeCount: Int = 0,
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "salesman_report_logs",
+    indices = [
+        Index(value = ["salesmanName"]),
+        Index(value = ["createdAt"])
+    ]
+)
+data class SalesmanReportLogEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val scopeType: String = "SINGLE",       // "SINGLE" or "TEAM"
+    val salesmanName: String = "",
+    val reportFormat: String = "PDF",       // "PDF", "IMAGE_PNG", "WHATSAPP_TEXT", "CSV"
+    val title: String = "",
+    val periodSummary: String = "",
+    val sectionsCsv: String = "",
+    val supervisorNote: String = "",
+    val omsetValue: Double = 0.0,
+    val cartonValue: Double = 0.0,
+    val oaCount: Int = 0,
+    val notYetCount: Int = 0,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "rayon_aliases",
+    indices = [
+        Index(value = ["canonicalRayon"]),
+        Index(value = ["updatedAt"])
+    ]
+)
+data class RayonAliasEntity(
+    @PrimaryKey val rawKey: String,          // Normalized lowercase trimmed key of raw rayon
+    val rawLabel: String = "",               // Original raw rayon display label
+    val canonicalRayon: String = "",         // Standardized target rayon name
+    val note: String = "",
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "daily_activities",
+    indices = [
+        Index(value = ["activityDate"]),
+        Index(value = ["categoryCode"]),
+        Index(value = ["updatedAt"])
+    ]
+)
+data class DailyActivityEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val activityDate: String, // yyyy-MM-dd
+    val activityTime: String = "", // HH:mm
+    val categoryCode: String, // DATA, TRAINING_CALL, SUPERVISOR_CALL, TAGIH_TAGIHAN, or CUSTOM_*
+    val categoryLabel: String,
+    val title: String, // Nama aktifitas
+    val details: String, // Rincian aktifitas
+    val resultText: String, // Hasil
+    val resultStatus: String = "SELESAI", // SELESAI, TINDAK_LANJUT, TERTUNDA
+    val salesman: String = "",
+    val outletKey: String = "",
+    val outletName: String = "",
+    val outletChannel: String = "", // Grosir, Retail, Semi Grosir, dll
+    val rayon: String = "",
+    val resultOutcome: String = "", // Order, No Order, Tagih Lunas, Janji Bayar, Follow-Up, dll
+    val orderItemsJson: String = "[]", // JSON array of { productName, qty, unit }
+    val billingTargetAmount: Double = 0.0,
+    val billingCollectedAmount: Double = 0.0,
+    val billingStatus: String = "", // LUNAS, SEBAGIAN, JANJI_BAYAR, GAGAL
+    val gpsLat: Double? = null,
+    val gpsLng: Double? = null,
+    val gpsAccuracyMeters: Float? = null,
+    val gpsAltitudeMeters: Double? = null,
+    val compassDegrees: Float? = null,
+    val gpsAddress: String = "",
+    val gpsCapturedAt: Long = 0L,
+    val photoPathsJson: String = "[]", // JSON array of local JPEG paths
+    val photoMetaJson: String = "[]", // JSON array of per-photo GPS & timestamp metadata
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "daily_activity_categories",
+    indices = [
+        Index(value = ["createdAt"])
+    ]
+)
+data class DailyActivityCategoryEntity(
+    @PrimaryKey val code: String,
+    val label: String,
+    val colorTone: String = "PRIMARY", // INFO, PURPLE, PRIMARY, WARNING, POSITIVE
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "product_master",
+    indices = [
+        Index(value = ["productName"]),
+        Index(value = ["divisi"]),
+        Index(value = ["subbrand"])
+    ]
+)
+data class ProductMasterEntity(
+    @PrimaryKey val pcode: String,
+    val productName: String,
+    val divisi: String = "—",
+    val subbrand: String = "—",
+    val kemasan: String = "",
+    val unit: String = "carton",
+    val isiPerCarton: Double = 0.0,
+    val priceCarton: Double = 0.0,
+    val sourceFile: String = "",
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "stock_cards",
+    indices = [
+        Index(value = ["visitDate"]),
+        Index(value = ["outletKey"]),
+        Index(value = ["updatedAt"])
+    ]
+)
+data class StockCardEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val visitDate: String, // yyyy-MM-dd
+    val visitTime: String = "", // HH:mm
+    val outletKey: String = "",
+    val outletNo: String = "",
+    val outletName: String,
+    val outletType: String = "",
+    val salesman: String = "",
+    val rayon: String = "",
+    val kabupaten: String = "",
+    val itemsJson: String = "[]",
+    val gpsLat: Double? = null,
+    val gpsLng: Double? = null,
+    val gpsAccuracyMeters: Float? = null,
+    val gpsAltitudeMeters: Double? = null,
+    val compassDegrees: Float? = null,
+    val gpsAddress: String = "",
+    val gpsCapturedAt: Long = 0L,
+    val photoPathsJson: String = "[]",
+    val photoMetaJson: String = "[]",
+    val notes: String = "",
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+
+
+
+

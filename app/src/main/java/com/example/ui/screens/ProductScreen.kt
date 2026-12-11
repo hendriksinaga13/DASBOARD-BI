@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -50,7 +51,9 @@ import com.example.ui.components.BiKpiCard
 import com.example.ui.components.BiSectionCard
 import com.example.ui.components.EmptyDashboardState
 import com.example.ui.components.KpiAccent
+import com.example.ui.components.LazyLoadMoreFooter
 import com.example.ui.components.ScreenLocalFilterStrip
+import com.example.ui.components.rememberAutoInfiniteScroll
 import com.example.ui.theme.LocalBiColors
 
 private enum class ProductSortCol {
@@ -64,6 +67,9 @@ fun ProductScreen(
     onOpenEntityDetail: (FilterDimension, String) -> Unit,
     onOpenLocalDimension: (FilterDimension) -> Unit,
     onResetLocalFilter: () -> Unit,
+    onRemoveLocalDimension: (FilterDimension) -> Unit = {},
+    onPromoteLocalToGlobal: () -> Unit = {},
+    onOpenGlobalFilter: () -> Unit = {},
     onOpenFilePicker: () -> Unit,
     onLoadDemoData: () -> Unit,
     modifier: Modifier = Modifier
@@ -85,8 +91,8 @@ fun ProductScreen(
 
     var sortCol by remember { mutableStateOf(ProductSortCol.OMSET) }
     var sortDesc by remember { mutableStateOf(true) }
-    var displayLimit by remember(computed.productTable.size) { mutableIntStateOf(80) }
     val horizScroll = rememberScrollState()
+    val listState = rememberLazyListState()
 
     val sortedProducts = remember(computed.productTable, sortCol, sortDesc) {
         val comparator = when (sortCol) {
@@ -104,8 +110,16 @@ fun ProductScreen(
         else computed.productTable.sortedWith(comparator)
     }
 
-    val visibleProducts = remember(sortedProducts, displayLimit) {
-        sortedProducts.take(displayLimit)
+    val paging = rememberAutoInfiniteScroll(
+        listState = listState,
+        totalCount = sortedProducts.size,
+        resetKey = Triple(sortedProducts.size, sortCol, sortDesc),
+        initialPageSize = 40,
+        pageSize = 40
+    )
+
+    val visibleProducts = remember(sortedProducts, paging.visibleCount) {
+        sortedProducts.take(paging.visibleCount)
     }
 
     fun toggleSort(col: ProductSortCol) {
@@ -118,10 +132,11 @@ fun ProductScreen(
     }
 
     LazyColumn(
+        state = listState,
         modifier = modifier
             .fillMaxSize()
             .testTag("product_screen_list"),
-        contentPadding = PaddingValues(14.dp),
+        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 92.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item(key = "product_local_filter") {
@@ -130,7 +145,10 @@ fun ProductScreen(
                 globalFilter = uiState.filterState,
                 localFilter = localFilter,
                 onOpenDimension = onOpenLocalDimension,
-                onResetLocal = onResetLocalFilter
+                onResetLocal = onResetLocalFilter,
+                onRemoveLocalDimension = onRemoveLocalDimension,
+                onPromoteToGlobal = onPromoteLocalToGlobal,
+                onOpenGlobalFilter = onOpenGlobalFilter
             )
         }
 
@@ -290,17 +308,13 @@ fun ProductScreen(
             }
         }
 
-        if (sortedProducts.size > displayLimit) {
-            item(key = "product_load_more") {
-                OutlinedButton(
-                    onClick = { displayLimit += 80 },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                ) {
-                    Text("Tampilkan Lebih Banyak (${visibleProducts.size} dari ${sortedProducts.size} SKU)")
-                }
-            }
+        item(key = "product_load_more") {
+            LazyLoadMoreFooter(
+                loadedCount = visibleProducts.size,
+                totalCount = sortedProducts.size,
+                isLoadingMore = paging.isLoadingMore,
+                itemLabel = "SKU"
+            )
         }
     }
 }

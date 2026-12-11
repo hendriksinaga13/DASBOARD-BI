@@ -50,23 +50,31 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.domain.AppThemeMode
 import com.example.domain.M245Formatters
 import com.example.domain.SettingsHubUiState
 import com.example.domain.settings.SettingModule
 import com.example.domain.settings.SettingModuleSummary
 import com.example.domain.settings.WorkWeekPattern
+import com.example.ui.components.BiSectionCard
 import com.example.ui.components.HkCalendarSettingsCard
+import com.example.ui.components.ThemeModeSelector
 import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.LocalBiColors
 
 @Composable
 fun SettingsHubScreen(
     settingsState: SettingsHubUiState,
+    themeMode: AppThemeMode,
+    onSelectThemeMode: (AppThemeMode) -> Unit,
     onOpenModule: (SettingModule) -> Unit,
     onSelectWorkWeekPattern: (WorkWeekPattern) -> Unit,
     onToggleHolidayDate: (String) -> Unit,
     onAddHoliday: (String, String) -> Unit,
     onRemoveHoliday: (String) -> Unit,
+    onSaveDynamicHkPeriod: (String, String, String, Int?) -> Unit = { _, _, _, _ -> },
+    onActivateDynamicHkPeriod: (String?) -> Unit = {},
+    onDeleteDynamicHkPeriod: (String) -> Unit = {},
     onNavigateData: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -90,8 +98,8 @@ fun SettingsHubScreen(
         modifier = modifier
             .fillMaxSize()
             .testTag("settings_hub_list"),
-        contentPadding = PaddingValues(14.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 92.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item(key = "shared_engine_hero") {
             Card(
@@ -197,6 +205,18 @@ fun SettingsHubScreen(
             }
         }
 
+        item(key = "appearance_theme_card") {
+            BiSectionCard(
+                title = stringResource(R.string.theme_section_title),
+                subtitle = stringResource(R.string.theme_section_subtitle)
+            ) {
+                ThemeModeSelector(
+                    selected = themeMode,
+                    onSelect = onSelectThemeMode
+                )
+            }
+        }
+
         item(key = "shared_hk_parameter") {
             HkCalendarSettingsCard(
                 hkConfig = settingsState.hkConfig,
@@ -204,7 +224,10 @@ fun SettingsHubScreen(
                 onSelectPattern = onSelectWorkWeekPattern,
                 onToggleHolidayDate = onToggleHolidayDate,
                 onAddHoliday = onAddHoliday,
-                onRemoveHoliday = onRemoveHoliday
+                onRemoveHoliday = onRemoveHoliday,
+                onSaveDynamicPeriod = onSaveDynamicHkPeriod,
+                onActivateDynamicPeriod = onActivateDynamicHkPeriod,
+                onDeleteDynamicPeriod = onDeleteDynamicHkPeriod
             )
         }
 

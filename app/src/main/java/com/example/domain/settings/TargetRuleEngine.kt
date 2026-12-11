@@ -15,6 +15,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 enum class TargetType(val key: String, val label: String) {
+    UNIFIED("UNIFIED", "Target Salesman"),
     OMSET("OMSET", "Omset"),
     PRODUCTIVITY("PRODUCTIVITY", "Productivity");
 
@@ -22,6 +23,35 @@ enum class TargetType(val key: String, val label: String) {
         fun fromKey(key: String?): TargetType =
             entries.firstOrNull { it.key.equals(key, ignoreCase = true) } ?: OMSET
     }
+}
+
+data class DivisionTargetEntry(
+    val division: String,
+    val targetOmset: Double = 0.0
+)
+
+enum class LinkedSettingCategory(val key: String, val label: String, val module: SettingModule) {
+    PRODUK_FOKUS("PRODUK_FOKUS", "Produk Fokus", SettingModule.PRODUK_FOKUS),
+    NPL("NPL", "NPL", SettingModule.NPL),
+    MUST_HAVE("MUST_HAVE", "Must Have SKU", SettingModule.MUST_HAVE),
+    PROGRAM_BERJALAN("PROGRAM_BERJALAN", "Program Berjalan", SettingModule.PROGRAM_BERJALAN);
+
+    companion object {
+        fun fromKey(key: String?): LinkedSettingCategory =
+            entries.firstOrNull { it.key.equals(key, ignoreCase = true) } ?: PRODUK_FOKUS
+    }
+}
+
+data class LinkedSettingTargetEntry(
+    val category: LinkedSettingCategory,
+    val ruleId: String,
+    val ruleName: String,
+    val targetOmset: Double = 0.0,
+    val targetOa: Double = 0.0,
+    val targetEc: Double = 0.0
+) {
+    val hasAnyTarget: Boolean
+        get() = targetOmset > 0.0 || targetOa > 0.0 || targetEc > 0.0
 }
 
 /**
@@ -36,12 +66,13 @@ data class ProductivityMetricEntry(
 
 /**
  * Model Target Setting berbasis rule fleksibel (konfigurasi murni) di atas Mesin Bersama (SharedRuleEngine):
- * - OMSET: Nama Target, Start/End Date, Salesman dropdown, Divisi -> Subrandname -> Produk, Target Omset & Karton
- * - PRODUCTIVITY: Nama Target, Start/End Date, Salesman dropdown, + kolom dinamis target (EC, IPT, OA, HHT, VIR, MUST HAVE SKU, dll)
+ * - UNIFIED (Modul Target Setting terpadu): Salesman + Periode, Omset per Divisi (auto-total) + Produktivitas 5-Pilar (Global, Produk Fokus, NPL, Must Have SKU, Program Berjalan)
+ * - OMSET: Target Omset & Karton bertingkat Divisi -> Subrandname -> Produk
+ * - PRODUCTIVITY: Kolom dinamis target produktivitas (EC, IPT, OA, HHT, VIR, MUST HAVE SKU)
  */
 data class TargetRule(
     val id: String = "TGT-${UUID.randomUUID().toString().take(8).uppercase()}",
-    val type: TargetType = TargetType.OMSET,
+    val type: TargetType = TargetType.UNIFIED,
     val name: String = "",
     val startDate: String = todayIso(),
     val endDate: String = todayIso(),
@@ -51,13 +82,30 @@ data class TargetRule(
     val products: Set<String> = emptySet(),
     val targetOmset: Double = 0.0,
     val targetCarton: Double = 0.0,
+    val divisionTargets: List<DivisionTargetEntry> = emptyList(),
     val productivityMetrics: List<ProductivityMetricEntry> = emptyList(),
+    val linkedSettingTargets: List<LinkedSettingTargetEntry> = emptyList(),
     val isActive: Boolean = true,
     val updatedAt: Long = System.currentTimeMillis()
 ) {
+    val effectiveTotalOmset: Double
+        get() = if (divisionTargets.isNotEmpty()) {
+            divisionTargets.sumOf { if (it.targetOmset.isFinite() && it.targetOmset > 0.0) it.targetOmset else 0.0 }
+        } else {
+            if (targetOmset.isFinite() && targetOmset > 0.0) targetOmset else 0.0
+        }
+
+    val hasAnyProductivityTarget: Boolean
+        get() = productivityMetrics.any { it.targetValue > 0.0 } || linkedSettingTargets.any { it.hasAnyTarget }
+
     fun toScopeFilter(overrideSalesman: String? = null): SharedScopeFilter {
         val effSalesman = overrideSalesman ?: salesman
         return when (type) {
+            TargetType.UNIFIED -> SharedScopeFilter(
+                startDate = startDate,
+                endDate = endDate,
+                salesmen = if (effSalesman.isBlank()) emptySet() else setOf(effSalesman)
+            )
             TargetType.OMSET -> SharedScopeFilter(
                 startDate = startDate,
                 endDate = endDate,
@@ -74,6 +122,25 @@ data class TargetRule(
         }
     }
 }
+
+data class DivisionTargetEval(
+    val division: String,
+    val targetOmset: Double,
+    val actualOmset: Double,
+    val achievement: SharedAchievementResult
+)
+
+data class LinkedSettingTargetEval(
+    val entry: LinkedSettingTargetEntry,
+    val actualOmset: Double = 0.0,
+    val actualOa: Int = 0,
+    val actualEc: Double = 0.0,
+    val omsetPct: Double? = null,
+    val oaPct: Double? = null,
+    val ecPct: Double? = null,
+    val overallPct: Double = 0.0,
+    val band: AchievementBand = AchievementBand.BEHIND
+)
 
 data class ProductivityMetricEval(
     val entry: ProductivityMetricEntry,
@@ -93,7 +160,9 @@ data class TargetRuleEvaluation(
     val dmpCount: Int,
     val omsetAchievement: SharedAchievementResult,
     val cartonAchievement: SharedAchievementResult,
+    val divisionEvals: List<DivisionTargetEval> = emptyList(),
     val productivityEvals: List<ProductivityMetricEval>,
+    val linkedSettingEvals: List<LinkedSettingTargetEval> = emptyList(),
     val overallProductivityPct: Double,
     val actualEc: Double,
     val actualOa: Int,
@@ -104,6 +173,12 @@ data class TargetRuleEvaluation(
 ) {
     val primaryPct: Double
         get() = when (rule.type) {
+            TargetType.UNIFIED -> when {
+                rule.effectiveTotalOmset > 0.0 && rule.hasAnyProductivityTarget ->
+                    (omsetAchievement.pct + overallProductivityPct) / 2.0
+                rule.effectiveTotalOmset > 0.0 -> omsetAchievement.pct
+                else -> overallProductivityPct
+            }
             TargetType.OMSET -> if (rule.targetOmset > 0.0) omsetAchievement.pct else cartonAchievement.pct
             TargetType.PRODUCTIVITY -> overallProductivityPct
         }
@@ -143,6 +218,7 @@ data class ExecutiveDashboardSummary(
     val activeProductivityEvals: List<TargetRuleEvaluation> = emptyList(),
     val activeIncentiveEvals: List<IncentiveRuleEvaluation> = emptyList(),
     val activeNplEvals: List<NplRuleEvaluation> = emptyList(),
+    val activeMustHaveEvals: List<MustHaveRuleEvaluation> = emptyList(),
     val activeFocusEvals: List<FocusProductEvaluation> = emptyList(),
     val activeProgramEvals: List<PromoProgramEvaluation> = emptyList(),
     val totalActiveRules: Int = 0,
@@ -168,6 +244,7 @@ data class ExecutiveDashboardSummary(
         get() = totalActiveRules +
             activeIncentiveEvals.size +
             activeNplEvals.size +
+            activeMustHaveEvals.size +
             activeFocusEvals.size +
             activeProgramEvals.size
 }
@@ -203,6 +280,29 @@ object TargetRuleEngine {
             )
         }
 
+        val divTargetsArr = JSONArray()
+        for (d in rule.divisionTargets) {
+            divTargetsArr.put(
+                JSONObject().apply {
+                    put("division", d.division)
+                    put("targetOmset", d.targetOmset)
+                }
+            )
+        }
+        val linkedArr = JSONArray()
+        for (l in rule.linkedSettingTargets) {
+            linkedArr.put(
+                JSONObject().apply {
+                    put("category", l.category.key)
+                    put("ruleId", l.ruleId)
+                    put("ruleName", l.ruleName)
+                    put("targetOmset", l.targetOmset)
+                    put("targetOa", l.targetOa)
+                    put("targetEc", l.targetEc)
+                }
+            )
+        }
+
         val payload = JSONObject().apply {
             put("id", rule.id)
             put("type", rule.type.key)
@@ -213,9 +313,11 @@ object TargetRuleEngine {
             put("divisi", JSONArray(rule.divisi.sorted()))
             put("subbrands", JSONArray(rule.subbrands.sorted()))
             put("products", JSONArray(rule.products.sorted()))
-            put("targetOmset", rule.targetOmset)
+            put("targetOmset", rule.effectiveTotalOmset)
             put("targetCarton", rule.targetCarton)
+            put("divisionTargets", divTargetsArr)
             put("productivityMetrics", metricsArr)
+            put("linkedSettingTargets", linkedArr)
         }
         return SettingConfigEntity(
             configId = "$RULE_ID_PREFIX${rule.id}",
@@ -250,6 +352,41 @@ object TargetRuleEngine {
                     )
                 }
             }
+            val divTargets = ArrayList<DivisionTargetEntry>()
+            val dArr = obj.optJSONArray("divisionTargets")
+            if (dArr != null) {
+                for (i in 0 until dArr.length()) {
+                    val item = dArr.optJSONObject(i) ?: continue
+                    val divName = item.optString("division").trim()
+                    if (divName.isEmpty()) continue
+                    divTargets.add(
+                        DivisionTargetEntry(
+                            division = divName,
+                            targetOmset = item.optDouble("targetOmset", 0.0).takeIf { it.isFinite() } ?: 0.0
+                        )
+                    )
+                }
+            }
+            val linkedTargets = ArrayList<LinkedSettingTargetEntry>()
+            val lArr = obj.optJSONArray("linkedSettingTargets")
+            if (lArr != null) {
+                for (i in 0 until lArr.length()) {
+                    val item = lArr.optJSONObject(i) ?: continue
+                    val rId = item.optString("ruleId").trim()
+                    val rName = item.optString("ruleName").trim()
+                    if (rId.isEmpty() && rName.isEmpty()) continue
+                    linkedTargets.add(
+                        LinkedSettingTargetEntry(
+                            category = LinkedSettingCategory.fromKey(item.optString("category")),
+                            ruleId = rId,
+                            ruleName = rName,
+                            targetOmset = item.optDouble("targetOmset", 0.0).takeIf { it.isFinite() } ?: 0.0,
+                            targetOa = item.optDouble("targetOa", 0.0).takeIf { it.isFinite() } ?: 0.0,
+                            targetEc = item.optDouble("targetEc", 0.0).takeIf { it.isFinite() } ?: 0.0
+                        )
+                    )
+                }
+            }
 
             TargetRule(
                 id = obj.optString("id").ifBlank { entity.configId.removePrefix(RULE_ID_PREFIX) },
@@ -263,7 +400,9 @@ object TargetRuleEngine {
                 products = jsonArrayToSet(obj.optJSONArray("products")),
                 targetOmset = obj.optDouble("targetOmset", 0.0).takeIf { it.isFinite() } ?: 0.0,
                 targetCarton = obj.optDouble("targetCarton", 0.0).takeIf { it.isFinite() } ?: 0.0,
+                divisionTargets = divTargets,
                 productivityMetrics = metrics,
+                linkedSettingTargets = linkedTargets,
                 isActive = entity.isActive,
                 updatedAt = entity.updatedAt
             )
@@ -281,7 +420,11 @@ object TargetRuleEngine {
         allTransactions: List<TransactionEntity>,
         masterOutlets: List<OutletMasterEntity>,
         hkConfig: HkCalendarConfig,
-        overrideSalesman: String? = null
+        overrideSalesman: String? = null,
+        focusRules: List<FocusProductRule> = emptyList(),
+        nplRules: List<NplRule> = emptyList(),
+        mustHaveRules: List<MustHaveRule> = emptyList(),
+        programRules: List<PromoProgramRule> = emptyList()
     ): TargetRuleEvaluation {
         val effSalesman = overrideSalesman ?: rule.salesman
         val matched = SharedRuleEngine.filterTransactionsByScope(
@@ -298,9 +441,15 @@ object TargetRuleEngine {
             if (sm.isNotEmpty() && sm != "—") activeSalesmenInData.add(sm)
         }
 
+        val omsetByDiv = HashMap<String, Double>()
         for (r in matched) {
-            actualOmset += SharedRuleEngine.extractRowMetric(r, SharedMetricUnit.RP)
+            val rowRp = SharedRuleEngine.extractRowMetric(r, SharedMetricUnit.RP)
+            actualOmset += rowRp
             if (r.netCarton.isFinite()) actualCarton += r.netCarton
+            val normDiv = SharedRuleEngine.normStr(r.divisi)
+            if (normDiv.isNotEmpty()) {
+                omsetByDiv[normDiv] = (omsetByDiv[normDiv] ?: 0.0) + rowRp
+            }
         }
 
         val prodMetrics = SharedRuleEngine.computeProductivityMetrics(matched)
@@ -326,9 +475,35 @@ object TargetRuleEngine {
         val actualMustHaveSku = prodMetrics.activeSkuCount
         val actualRepeatOrder = prodMetrics.repeatOrderOutlets
 
+        // Per-division evaluation when divisionTargets exist
+        val divEvals = rule.divisionTargets
+            .filter { it.division.isNotBlank() && it.targetOmset > 0.0 }
+            .map { d ->
+                val actDiv = matchDivisionOmset(d.division, omsetByDiv)
+                val ach = SharedRuleEngine.computeAchievement(
+                    target = d.targetOmset,
+                    actual = actDiv,
+                    hkTarget = safeHk,
+                    hkRealized = hkReal
+                )
+                DivisionTargetEval(
+                    division = d.division,
+                    targetOmset = d.targetOmset,
+                    actualOmset = actDiv,
+                    achievement = ach
+                )
+            }
+
+        val effectiveOmsetTarget = rule.effectiveTotalOmset
+        val effectiveOmsetActual = if (divEvals.isNotEmpty()) {
+            divEvals.sumOf { it.actualOmset }
+        } else {
+            actualOmset
+        }
+
         val omsetAch = SharedRuleEngine.computeAchievement(
-            target = rule.targetOmset,
-            actual = actualOmset,
+            target = effectiveOmsetTarget,
+            actual = effectiveOmsetActual,
             hkTarget = safeHk,
             hkRealized = hkReal
         )
@@ -371,12 +546,25 @@ object TargetRuleEngine {
             )
         }
 
-        val scoredMetrics = prodEvals.filter { it.entry.targetValue > 0.0 && it.isSupportedFormula }
-        val overallProdPct = if (scoredMetrics.isNotEmpty()) {
-            scoredMetrics.map { it.achievement.pct }.average()
-        } else {
-            0.0
-        }
+        // Evaluate linked commercial settings targets (Produk Fokus, NPL, Must Have SKU, Program Berjalan)
+        val linkedEvals = evaluateLinkedSettingTargets(
+            entries = rule.linkedSettingTargets,
+            scopedTransactions = matched,
+            focusRules = focusRules,
+            nplRules = nplRules,
+            mustHaveRules = mustHaveRules,
+            programRules = programRules
+        )
+
+        val scoredPcts = ArrayList<Double>()
+        prodEvals
+            .filter { it.entry.targetValue > 0.0 && it.isSupportedFormula }
+            .forEach { scoredPcts.add(it.achievement.pct) }
+        linkedEvals
+            .filter { it.entry.hasAnyTarget }
+            .forEach { scoredPcts.add(it.overallPct) }
+
+        val overallProdPct = if (scoredPcts.isNotEmpty()) scoredPcts.average() else 0.0
 
         return TargetRuleEvaluation(
             rule = rule,
@@ -387,7 +575,9 @@ object TargetRuleEngine {
             dmpCount = dmpCount,
             omsetAchievement = omsetAch,
             cartonAchievement = cartonAch,
+            divisionEvals = divEvals,
             productivityEvals = prodEvals,
+            linkedSettingEvals = linkedEvals,
             overallProductivityPct = overallProdPct,
             actualEc = actualEc,
             actualOa = actualOa,
@@ -396,6 +586,126 @@ object TargetRuleEngine {
             actualVir = actualVir,
             actualMustHaveSku = actualMustHaveSku
         )
+    }
+
+    private fun matchDivisionOmset(divisionLabel: String, omsetByDiv: Map<String, Double>): Double {
+        val normTarget = SharedRuleEngine.normStr(divisionLabel)
+        if (normTarget.isEmpty()) return 0.0
+        omsetByDiv[normTarget]?.let { return it }
+        // Support shorthand "Div 5" <-> "5" or "DIV 5"
+        val strippedTarget = normTarget.removePrefix("DIVISI ").removePrefix("DIV ").removePrefix("DIV").trim()
+        var sum = 0.0
+        for ((k, v) in omsetByDiv) {
+            val strippedKey = k.removePrefix("DIVISI ").removePrefix("DIV ").removePrefix("DIV").trim()
+            if (k == normTarget || strippedKey == strippedTarget) {
+                sum += v
+            }
+        }
+        return sum
+    }
+
+    private fun evaluateLinkedSettingTargets(
+        entries: List<LinkedSettingTargetEntry>,
+        scopedTransactions: List<TransactionEntity>,
+        focusRules: List<FocusProductRule>,
+        nplRules: List<NplRule>,
+        mustHaveRules: List<MustHaveRule>,
+        programRules: List<PromoProgramRule>
+    ): List<LinkedSettingTargetEval> {
+        if (entries.isEmpty()) return emptyList()
+        val focusById = focusRules.associateBy { it.id }
+        val nplById = nplRules.associateBy { it.id }
+        val mhById = mustHaveRules.associateBy { it.id }
+        val progById = programRules.associateBy { it.id }
+
+        return entries.filter { it.hasAnyTarget }.map { entry ->
+            val matchedRows: List<TransactionEntity> = when (entry.category) {
+                LinkedSettingCategory.PRODUK_FOKUS -> {
+                    val fRule = focusById[entry.ruleId]
+                    if (fRule != null) {
+                        SharedRuleEngine.filterTransactionsByScope(
+                            transactions = scopedTransactions,
+                            scope = SharedScopeFilter(
+                                divisi = fRule.divisi,
+                                subbrands = fRule.subbrands,
+                                products = fRule.products
+                            )
+                        )
+                    } else emptyList()
+                }
+                LinkedSettingCategory.NPL -> {
+                    val nRule = nplById[entry.ruleId]
+                    if (nRule != null) {
+                        SharedRuleEngine.filterTransactionsByScope(
+                            transactions = scopedTransactions,
+                            scope = SharedScopeFilter(
+                                divisi = nRule.divisi,
+                                subbrands = nRule.subbrands,
+                                products = nRule.products
+                            )
+                        )
+                    } else emptyList()
+                }
+                LinkedSettingCategory.MUST_HAVE -> {
+                    val mRule = mhById[entry.ruleId]
+                    if (mRule != null) {
+                        val allProds = mRule.slots.flatMap { it.products }.toSet()
+                        val allSubs = mRule.slots.flatMap { it.subbrands }.toSet()
+                        SharedRuleEngine.filterTransactionsByScope(
+                            transactions = scopedTransactions,
+                            scope = SharedScopeFilter(
+                                channels = mRule.channels,
+                                outletTypes = mRule.outletTypes,
+                                subbrands = allSubs,
+                                products = allProds
+                            )
+                        )
+                    } else emptyList()
+                }
+                LinkedSettingCategory.PROGRAM_BERJALAN -> {
+                    val pRule = progById[entry.ruleId]
+                    if (pRule != null) {
+                        SharedRuleEngine.filterTransactionsByScope(
+                            transactions = scopedTransactions,
+                            scope = SharedScopeFilter(
+                                divisi = pRule.divisi,
+                                subbrands = pRule.subbrands,
+                                products = pRule.products,
+                                channels = pRule.channels,
+                                outletTypes = pRule.outletTypes
+                            )
+                        )
+                    } else emptyList()
+                }
+            }
+
+            var actOmset = 0.0
+            for (r in matchedRows) {
+                actOmset += SharedRuleEngine.extractRowMetric(r, SharedMetricUnit.RP)
+            }
+            val prod = SharedRuleEngine.computeProductivityMetrics(matchedRows)
+            val omsetPct = if (entry.targetOmset > 0.0) (actOmset / entry.targetOmset) * 100.0 else null
+            val oaPct = if (entry.targetOa > 0.0) (prod.oa.toDouble() / entry.targetOa) * 100.0 else null
+            val ecPct = if (entry.targetEc > 0.0) (prod.ec / entry.targetEc) * 100.0 else null
+            val pcts = listOfNotNull(omsetPct, oaPct, ecPct)
+            val avgPct = if (pcts.isNotEmpty()) pcts.average() else 0.0
+            val band = when {
+                avgPct >= 100.0 -> AchievementBand.ACHIEVED
+                avgPct >= 85.0 -> AchievementBand.ON_TRACK
+                else -> AchievementBand.BEHIND
+            }
+            LinkedSettingTargetEval(
+                entry = entry,
+                actualOmset = actOmset,
+                actualOa = prod.oa,
+                actualEc = prod.ec,
+                omsetPct = omsetPct,
+                oaPct = oaPct,
+                ecPct = ecPct,
+                overallPct = avgPct,
+                band = band
+            )
+        }
     }
 
     /**
@@ -412,14 +722,22 @@ object TargetRuleEngine {
         salesmanAggregates: Map<String, EntityAggregateMetrics> = emptyMap(),
         incentiveEvals: List<IncentiveRuleEvaluation> = emptyList(),
         nplEvals: List<NplRuleEvaluation> = emptyList(),
+        mustHaveEvals: List<MustHaveRuleEvaluation> = emptyList(),
         focusEvals: List<FocusProductEvaluation> = emptyList(),
         programEvals: List<PromoProgramEvaluation> = emptyList()
     ): ExecutiveDashboardSummary {
         val activeEvals = evaluations.filter { it.rule.isActive }
-        val activeOmset = activeEvals.filter { it.rule.type == TargetType.OMSET }
-        val activeProd = activeEvals.filter { it.rule.type == TargetType.PRODUCTIVITY }
+        val activeOmset = activeEvals.filter {
+            it.rule.type == TargetType.OMSET ||
+                (it.rule.type == TargetType.UNIFIED && it.rule.effectiveTotalOmset > 0.0)
+        }
+        val activeProd = activeEvals.filter {
+            it.rule.type == TargetType.PRODUCTIVITY ||
+                (it.rule.type == TargetType.UNIFIED && it.rule.hasAnyProductivityTarget)
+        }
         val activeIncentives = incentiveEvals.filter { it.rule.isActive }
         val activeNpl = nplEvals.filter { it.rule.isActive }
+        val activeMustHave = mustHaveEvals.filter { it.rule.isActive }
         val activeFocus = focusEvals.filter { it.rule.isActive }
         val activePrograms = programEvals.filter { it.rule.isActive }
 
@@ -430,7 +748,7 @@ object TargetRuleEngine {
             }
         }
 
-        val totalTargetOmset = activeOmset.sumOf { it.rule.targetOmset }
+        val totalTargetOmset = activeOmset.sumOf { it.rule.effectiveTotalOmset }
         val totalActualOmset = activeOmset.sumOf { it.omsetAchievement.actual }
         val overallOmsetPct = if (totalTargetOmset > 0.0) {
             (totalActualOmset / totalTargetOmset) * 100.0
@@ -483,7 +801,7 @@ object TargetRuleEngine {
             val directOmset = activeOmset.filter { it.rule.salesman == sm }
             val directProd = activeProd.filter { it.rule.salesman == sm }
 
-            val smTargetOmset = directOmset.sumOf { it.rule.targetOmset }
+            val smTargetOmset = directOmset.sumOf { it.rule.effectiveTotalOmset }
             val smActualOmset = when {
                 directOmset.isNotEmpty() -> directOmset.sumOf { it.omsetAchievement.actual }
                 globalOmsetRules.isNotEmpty() -> globalOmsetRules.sumOf { rule ->
@@ -562,6 +880,7 @@ object TargetRuleEngine {
             activeProductivityEvals = activeProd,
             activeIncentiveEvals = activeIncentives,
             activeNplEvals = activeNpl,
+            activeMustHaveEvals = activeMustHave,
             activeFocusEvals = activeFocus,
             activeProgramEvals = activePrograms,
             totalActiveRules = activeEvals.size,
