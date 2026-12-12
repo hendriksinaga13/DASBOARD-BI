@@ -268,7 +268,9 @@ private fun StockCardSkuEditableRow(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
+                    val divLabel = StockCardEngine.shortDivisionLabel(item.divisi)
                     val meta = buildString {
+                        if (divLabel.isNotEmpty()) append("$divLabel · ")
                         if (item.pcode.isNotBlank()) append("${item.pcode} · ")
                         append(item.unit.ifBlank { "carton" })
                         if (item.avgWeeklyQty > 0.0) {
@@ -483,32 +485,52 @@ fun StockCardOutletPickerDialog(
 fun StockCardSkuPickerDialog(
     productMaster: List<ProductMasterEntity>,
     fallbackProductNames: List<String>,
-    onPick: (pcode: String, productName: String, unit: String) -> Unit,
+    onPick: (pcode: String, productName: String, divisi: String, unit: String) -> Unit,
     onDismiss: () -> Unit
 ) {
     var query by remember { mutableStateOf("") }
-    data class PickCandidate(val pcode: String, val name: String, val sub: String, val unit: String)
+    data class PickCandidate(
+        val pcode: String,
+        val name: String,
+        val divisi: String,
+        val sub: String,
+        val unit: String
+    )
 
     val allCandidates = remember(productMaster, fallbackProductNames) {
         val map = LinkedHashMap<String, PickCandidate>()
         productMaster.forEach { m ->
             val key = m.productName.trim().lowercase(Locale.ROOT)
             if (key.isNotEmpty()) {
-                val sub = listOf(m.pcode, m.subbrand.takeIf { it != "—" }, m.kemasan.takeIf { it.isNotBlank() })
-                    .filterNotNull()
-                    .filter { it.isNotBlank() }
-                    .joinToString(" · ")
-                map[key] = PickCandidate(m.pcode, m.productName.trim(), sub, m.unit.ifBlank { "carton" })
+                val cleanDiv = StockCardEngine.cleanDivision(m.divisi)
+                val sub = listOf(
+                    cleanDiv.takeIf { it.isNotEmpty() },
+                    m.pcode.takeIf { it.isNotBlank() },
+                    m.subbrand.takeIf { it != "—" && it.isNotBlank() },
+                    m.kemasan.takeIf { it.isNotBlank() }
+                ).filterNotNull().joinToString(" · ")
+                map[key] = PickCandidate(
+                    pcode = m.pcode,
+                    name = m.productName.trim(),
+                    divisi = cleanDiv,
+                    sub = sub,
+                    unit = m.unit.ifBlank { "carton" }
+                )
             }
         }
         fallbackProductNames.forEach { raw ->
             val clean = raw.trim()
             val key = clean.lowercase(Locale.ROOT)
             if (clean.isNotEmpty() && !map.containsKey(key)) {
-                map[key] = PickCandidate("", clean, "Dari data LBP", "carton")
+                map[key] = PickCandidate("", clean, "", "Dari data LBP", "carton")
             }
         }
-        map.values.sortedBy { it.name.lowercase(Locale.ROOT) }
+        map.values.sortedWith(
+            compareBy<PickCandidate>(
+                { StockCardEngine.extractDivisionNumber(it.divisi) },
+                { it.name.lowercase(Locale.ROOT) }
+            )
+        )
     }
 
     val filtered = remember(allCandidates, query) {
@@ -517,6 +539,7 @@ fun StockCardSkuPickerDialog(
         else allCandidates.filter {
             it.name.lowercase(Locale.ROOT).contains(term) ||
                 it.pcode.lowercase(Locale.ROOT).contains(term) ||
+                it.divisi.lowercase(Locale.ROOT).contains(term) ||
                 it.sub.lowercase(Locale.ROOT).contains(term)
         }.take(100)
     }
@@ -529,14 +552,14 @@ fun StockCardSkuPickerDialog(
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
-                    placeholder = { Text("Cari SKU atau ketik nama produk baru…") },
+                    placeholder = { Text("Cari SKU, divisi, atau ketik nama produk baru…") },
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(16.dp)) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
                 if (query.isNotBlank() && filtered.none { it.name.equals(query.trim(), ignoreCase = true) }) {
                     OutlinedButton(
-                        onClick = { onPick("", query.trim(), "carton") },
+                        onClick = { onPick("", query.trim(), "", "carton") },
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -557,7 +580,7 @@ fun StockCardSkuPickerDialog(
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { onPick(item.pcode, item.name, item.unit) }
+                                .clickable { onPick(item.pcode, item.name, item.divisi, item.unit) }
                         ) {
                             Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
                                 Text(

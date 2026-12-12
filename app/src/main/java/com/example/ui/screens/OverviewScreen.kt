@@ -47,7 +47,6 @@ import com.example.domain.BusinessInsightItem
 import com.example.domain.ComparisonSummary
 import com.example.domain.DailySnapshot
 import com.example.domain.DashboardUiState
-import com.example.domain.DailyActivityAnalytics
 import com.example.domain.FilterDimension
 import com.example.domain.FilterScope
 import com.example.domain.KpiSummary
@@ -66,9 +65,7 @@ import com.example.ui.components.BiSectionCard
 import com.example.ui.components.ChannelDonutChart
 import com.example.ui.components.DeltaPill
 import com.example.ui.components.EmptyDashboardState
-import com.example.ui.components.HomeDailyActivityCard
 import com.example.ui.components.HomeInsightSummaryCard
-import com.example.ui.components.HomeStockCard
 import com.example.ui.components.KpiAccent
 import com.example.ui.components.NplMonthlyTrendCard
 import com.example.ui.components.RankedHorizontalBarList
@@ -99,15 +96,9 @@ fun OverviewScreen(
     onOpenGlobalFilter: () -> Unit = {},
     onInsightClick: (BusinessInsightItem) -> Unit = {},
     onOpenAllInsights: () -> Unit = {},
-    onOpenDailyActivity: () -> Unit = {},
-    onAddDailyActivity: (String?) -> Unit = {},
-    onShareDailyActivity: () -> Unit = {},
-    onOpenStockCard: () -> Unit = {},
-    onCreateStockCard: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val computed = uiState.computed
-    val dailyCategories = DailyActivityAnalytics.mergeCategories(uiState.dailyActivityCategories)
     val bi = LocalBiColors.current
     val localFilter = uiState.localFilters[FilterScope.OVERVIEW] ?: LocalFilterState()
 
@@ -119,22 +110,6 @@ fun OverviewScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         if (computed.totalRowCount == 0 && uiState.files.isEmpty()) {
-            item(key = "overview_empty_daily_activity") {
-                HomeDailyActivityCard(
-                    summary = uiState.dailyActivitySummary,
-                    categories = dailyCategories,
-                    onOpenDailyActivity = onOpenDailyActivity,
-                    onAddActivity = onAddDailyActivity,
-                    onShareToBoss = onShareDailyActivity
-                )
-            }
-            item(key = "overview_empty_stock_card") {
-                HomeStockCard(
-                    summary = uiState.stockCardSummary,
-                    onOpenStockCard = onOpenStockCard,
-                    onCreateStockCard = onCreateStockCard
-                )
-            }
             item(key = "empty_state") {
                 EmptyDashboardState(
                     onOpenFilePicker = onOpenFilePicker,
@@ -154,24 +129,6 @@ fun OverviewScreen(
                 onRemoveLocalDimension = onRemoveLocalDimension,
                 onPromoteToGlobal = onPromoteLocalToGlobal,
                 onOpenGlobalFilter = onOpenGlobalFilter
-            )
-        }
-
-        item(key = "overview_home_daily_activity") {
-            HomeDailyActivityCard(
-                summary = uiState.dailyActivitySummary,
-                categories = dailyCategories,
-                onOpenDailyActivity = onOpenDailyActivity,
-                onAddActivity = onAddDailyActivity,
-                onShareToBoss = onShareDailyActivity
-            )
-        }
-
-        item(key = "overview_home_stock_card") {
-            HomeStockCard(
-                summary = uiState.stockCardSummary,
-                onOpenStockCard = onOpenStockCard,
-                onCreateStockCard = onCreateStockCard
             )
         }
 

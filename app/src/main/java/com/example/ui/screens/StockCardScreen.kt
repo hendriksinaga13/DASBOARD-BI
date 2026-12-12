@@ -658,19 +658,21 @@ private fun StockCardEntryCard(
                                 modifier = Modifier.width(50.dp)
                             )
                         }
-                        items.take(6).forEachIndexed { idx, row ->
-                            StockPreviewTableRow(row = row)
-                            if (idx < minOf(items.size, 6) - 1) {
-                                HorizontalDivider(thickness = 0.5.dp, color = bi.borderSubtle.copy(alpha = 0.6f))
+                        items.forEachIndexed { idx, row ->
+                            val curDiv = StockCardEngine.shortDivisionLabel(row.divisi)
+                            val prevDiv = if (idx > 0) StockCardEngine.shortDivisionLabel(items[idx - 1].divisi) else curDiv
+                            if (idx > 0) {
+                                val isDivBoundary = curDiv.isNotEmpty() && curDiv != prevDiv
+                                HorizontalDivider(
+                                    thickness = if (isDivBoundary) 1.dp else 0.5.dp,
+                                    color = if (isDivBoundary) {
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                                    } else {
+                                        bi.borderSubtle.copy(alpha = 0.6f)
+                                    }
+                                )
                             }
-                        }
-                        if (items.size > 6) {
-                            Text(
-                                text = "+${items.size - 6} SKU lainnya (semua tampil lengkap saat Export Foto WA)",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                            )
+                            StockPreviewTableRow(index = idx + 1, row = row)
                         }
                         HorizontalDivider(thickness = 0.75.dp, color = bi.borderSubtle)
                         Row(
@@ -756,14 +758,38 @@ private fun StockCardEntryCard(
 }
 
 @Composable
-private fun StockPreviewTableRow(row: StockCardItem) {
+private fun StockPreviewTableRow(index: Int, row: StockCardItem) {
     val bi = LocalBiColors.current
+    val divLabel = remember(row.divisi) { StockCardEngine.shortDivisionLabel(row.divisi) }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 10.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        Text(
+            text = "$index.",
+            fontFamily = JetBrainsMono,
+            fontSize = 10.5.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.width(24.dp)
+        )
+        if (divLabel.isNotEmpty()) {
+            Surface(
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.11f),
+                shape = RoundedCornerShape(5.dp),
+                modifier = Modifier.padding(end = 6.dp)
+            ) {
+                Text(
+                    text = divLabel,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                )
+            }
+        }
         Text(
             text = row.productName,
             style = MaterialTheme.typography.bodySmall,

@@ -15,6 +15,7 @@ import com.example.data.local.OutletMasterEntity
 import com.example.data.local.ProductMasterEntity
 import com.example.data.local.RayonAliasEntity
 import com.example.data.local.SalesmanReportLogEntity
+import com.example.data.local.SkuRecencySummaryEntity
 import com.example.data.local.StockCardEntity
 import com.example.data.local.TransactionEntity
 import com.example.data.parser.ParseError
@@ -119,6 +120,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
 
     private var cachedTransactions: List<TransactionEntity> = emptyList()
     private var cachedMasterOutlets: List<OutletMasterEntity> = emptyList()
+    private var cachedTopRecentSkus: List<SkuRecencySummaryEntity> = emptyList()
     private var cachedRawSurveys: List<CompetitorSurveyEntity> = emptyList()
     private var cachedNormalizedSurveys: List<CompetitorSurveyEntity> = emptyList()
     private var cachedDatasetSnapshot: SharedDatasetSnapshot = SharedDatasetSnapshot()
@@ -437,6 +439,21 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             repository.dailyActivityCategoriesFlow.collectLatest { categories ->
                 _uiState.update { it.copy(dailyActivityCategories = categories) }
+            }
+        }
+
+        // 5. Observe Stage 2 SQLite SKU Recency Rollup for instant O(50) Kartu Stok loading
+        viewModelScope.launch {
+            repository.topRecentSkusFlow.collectLatest { skus ->
+                cachedTopRecentSkus = skus
+            }
+        }
+
+        // Lazy one-time backfill after Room v13 -> v14 upgrade if transactions already exist
+        viewModelScope.launch {
+            val backfilled = runCatching { repository.ensureRollupsBackfilledIfNeeded() }.getOrDefault(false)
+            if (backfilled && _uiState.value.activeTab == AppTab.DATA) {
+                refreshDatabaseHealth()
             }
         }
     }
@@ -856,6 +873,9 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
             when (tab) {
                 AppTab.OVERVIEW, AppTab.OUTLET, AppTab.SALESMAN, AppTab.PRODUK, AppTab.INSIGHT -> {
                     recomputeDashboard(debounceMs = 0L)
+                }
+                AppTab.DATA -> {
+                    refreshDatabaseHealth()
                 }
                 else -> Unit
             }
@@ -2005,7 +2025,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                 inspectDatabaseUri(uris.first())
                 return@launch
             }
-            _uiState.update { it.copy(isImporting = true) }
+            _uiState.update { it.copy(isImporting = true, importProgressText = "Menyiapkan streaming impor…") }
             val allErrors = ArrayList<ParseError>()
             var okCount = 0
             val messages = ArrayList<String>()
@@ -2017,12 +2037,15 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                         _uiState.update {
                             it.copy(
                                 isImporting = false,
+                                importProgressText = "",
                                 dbImportInspection = inspection
                             )
                         }
                         return@launch
                     }
-                    val summary = repository.importDocumentUri(uri)
+                    val summary = repository.importDocumentUri(uri) { progressText ->
+                        _uiState.update { cur -> cur.copy(importProgressText = progressText) }
+                    }
                     okCount++
                     allErrors.addAll(summary.errors)
                     messages.add("${summary.fileName} (${summary.fileType}: ${summary.rowCount} baris)")
@@ -2031,9 +2054,14 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                 }
             }
 
+            val updatedHealth = runCatching { repository.inspectDatabaseStorageHealth() }
+                .getOrDefault(_uiState.value.dbStorageHealth)
+
             _uiState.update { cur ->
                 cur.copy(
                     isImporting = false,
+                    importProgressText = "",
+                    dbStorageHealth = updatedHealth,
                     recentParseErrors = allErrors.take(100),
                     snackbarMessage = if (okCount > 0) {
                         "Berhasil memuat $okCount file · ${messages.firstOrNull().orEmpty()}"
@@ -2166,20 +2194,142 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
     fun deleteFile(fileName: String) {
         viewModelScope.launch {
             repository.removeFile(fileName)
-            _uiState.update { it.copy(snackbarMessage = "File $fileName dihapus dari database lokal") }
+            val health = runCatching { repository.inspectDatabaseStorageHealth() }
+                .getOrDefault(_uiState.value.dbStorageHealth)
+            _uiState.update {
+                it.copy(
+                    dbStorageHealth = health,
+                    snackbarMessage = "File $fileName dihapus dari database lokal"
+                )
+            }
         }
     }
 
     fun resetDatabase() {
         viewModelScope.launch {
             repository.clearAll()
+            val health = runCatching { repository.inspectDatabaseStorageHealth() }
+                .getOrDefault(_uiState.value.dbStorageHealth)
             _uiState.update {
                 it.copy(
                     filterState = FilterState(),
                     recentParseErrors = emptyList(),
-                    snackbarMessage = "Database lokal berhasil dibersihkan"
+                    dbStorageHealth = health,
+                    snackbarMessage = "Database lokal berhasil dibersihkan & dikompresi"
                 )
             }
+        }
+    }
+
+    fun refreshDatabaseHealth() {
+        viewModelScope.launch {
+            runCatching { repository.ensureRollupsBackfilledIfNeeded() }
+            val health = runCatching { repository.inspectDatabaseStorageHealth() }.getOrNull() ?: return@launch
+            _uiState.update { it.copy(dbStorageHealth = health) }
+        }
+    }
+
+    fun rebuildDatabaseRollups() {
+        val st = _uiState.value
+        if (st.isRebuildingRollups || st.isArchivingOldMonths || st.isOptimizingDb || st.isImporting) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRebuildingRollups = true) }
+            runCatching {
+                val stats = repository.rebuildRollupTables()
+                val health = repository.inspectDatabaseStorageHealth()
+                stats to health
+            }.onSuccess { (stats, health) ->
+                _uiState.update {
+                    it.copy(
+                        isRebuildingRollups = false,
+                        dbStorageHealth = health,
+                        snackbarMessage = "Tabel rekap cepat diperbarui: ${M245Formatters.fmtInt(stats.monthlyRowCount)} bulanan · ${M245Formatters.fmtInt(stats.weeklyRowCount)} mingguan · ${M245Formatters.fmtInt(stats.skuRecencyCount)} SKU (${stats.durationMs} ms)"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isRebuildingRollups = false,
+                        snackbarMessage = "Gagal menyusun tabel rekap: ${err.message ?: "error"}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun archiveOldPeriods(keepHotMonths: Int = 4) {
+        val st = _uiState.value
+        if (st.isArchivingOldMonths || st.isOptimizingDb || st.isRebuildingRollups || st.isImporting) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isArchivingOldMonths = true) }
+            runCatching {
+                repository.archiveOldPeriods(keepHotMonths = keepHotMonths)
+            }.onSuccess { res ->
+                val msg = if (res.prunedRowCount == 0 || res.archivedPeriods.isEmpty()) {
+                    "Semua periode masih dalam batas $keepHotMonths bulan terakhir — tidak ada bulan lama untuk diarsipkan"
+                } else {
+                    val savedText = if (res.reclaimedBytes > 1024L) {
+                        " · hemat ${formatDbSizeCompact(res.reclaimedBytes)}"
+                    } else {
+                        " · DB aktif ${formatDbSizeCompact(res.afterBytes)}"
+                    }
+                    "${res.archivedPeriods.size} bulan lama (${M245Formatters.fmtInt(res.prunedRowCount)} baris faktur) diarsipkan permanen$savedText"
+                }
+                _uiState.update {
+                    it.copy(
+                        isArchivingOldMonths = false,
+                        dbStorageHealth = res.health,
+                        snackbarMessage = msg
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isArchivingOldMonths = false,
+                        snackbarMessage = "Gagal mengarsipkan bulan lama: ${err.message ?: "error"}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun optimizeDatabase() {
+        val st = _uiState.value
+        if (st.isOptimizingDb || st.isArchivingOldMonths || st.isRebuildingRollups || st.isImporting) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isOptimizingDb = true) }
+            runCatching {
+                repository.optimizeDatabase()
+            }.onSuccess { res ->
+                val msg = if (res.reclaimedBytes > 1024L) {
+                    "Database dikompresi (VACUUM): hemat ${formatDbSizeCompact(res.reclaimedBytes)} · ukuran aktif ${formatDbSizeCompact(res.afterBytes)}"
+                } else {
+                    "Database sudah optimal (${formatDbSizeCompact(res.afterBytes)} · WAL terkompresi)"
+                }
+                _uiState.update {
+                    it.copy(
+                        isOptimizingDb = false,
+                        dbStorageHealth = res.health,
+                        snackbarMessage = msg
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isOptimizingDb = false,
+                        snackbarMessage = "Gagal mengoptimalkan database: ${err.message ?: "error"}"
+                    )
+                }
+            }
+        }
+    }
+
+    private fun formatDbSizeCompact(bytes: Long): String {
+        val safe = bytes.coerceAtLeast(0L)
+        return when {
+            safe >= 1024L * 1024L -> String.format(Locale("id", "ID"), "%.1f MB", safe / (1024.0 * 1024.0))
+            safe >= 1024L -> String.format(Locale("id", "ID"), "%.0f KB", safe / 1024.0)
+            else -> "$safe B"
         }
     }
 
@@ -2840,9 +2990,10 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun computeSuggestedStockItems(outletKey: String, outletName: String): List<StockCardItem> {
-        return StockCardEngine.buildSuggestedItemsForOutlet(
+        return StockCardEngine.buildSuggestedItemsFromRollup(
             outletKey = outletKey,
             outletName = outletName,
+            skuRecencyRollup = cachedTopRecentSkus,
             transactions = cachedTransactions,
             productMaster = _uiState.value.productMasterList
         )
@@ -2925,23 +3076,32 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             _uiState.update { it.copy(isExportingStockCard = true) }
             runCatching {
+                val skuCount = withContext(Dispatchers.Default) {
+                    StockCardEngine.parseItems(card.itemsJson).size
+                }
                 val caption = withContext(Dispatchers.Default) {
                     StockCardShareRenderer.buildWhatsAppCaption(card)
                 }
-                val pngFile = withContext(Dispatchers.IO) {
-                    StockCardShareRenderer.generateStockCardPng(repository.getExportsDir(), card)
+                val pngPages = withContext(Dispatchers.IO) {
+                    StockCardShareRenderer.generateStockCardPngPages(repository.getExportsDir(), card)
                 }
-                repository.shareAutoGridToWhatsApp(
-                    gridPngFile = pngFile,
+                repository.shareAutoGridPagesToWhatsApp(
+                    pngFiles = pngPages,
                     captionText = caption,
                     subject = "Kartu Stok · ${card.outletName}",
                     chooserTitle = "Kirim Kartu Stok ke WhatsApp"
                 )
-            }.onSuccess {
+                skuCount to pngPages.size
+            }.onSuccess { (skuCount, pageCount) ->
+                val msg = if (pageCount > 1) {
+                    "Kartu Stok ($skuCount SKU) dipecah $pageCount halaman HD siap kirim ke WA (teks disalin)"
+                } else {
+                    "Foto Tabel Kartu Stok ($skuCount SKU) siap dikirim ke WA (teks juga disalin)"
+                }
                 _uiState.update {
                     it.copy(
                         isExportingStockCard = false,
-                        snackbarMessage = "Foto Tabel Kartu Stok siap dikirim ke WA (teks juga disalin)"
+                        snackbarMessage = msg
                     )
                 }
             }.onFailure { err ->
@@ -2984,25 +3144,35 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                         computed = completeComputed
                     )
                 }
-                val file = withContext(Dispatchers.IO) {
-                    ActivePageExportEngine.renderToFile(
+                val output = withContext(Dispatchers.IO) {
+                    ActivePageExportEngine.renderToFiles(
                         outputDir = repository.getExportsDir(),
                         doc = doc,
                         format = format
                     )
                 }
-                repository.shareExportedFile(
-                    file = file,
+                repository.shareExportedFiles(
+                    files = output.files,
                     mimeType = format.mimeType,
                     subject = doc.title,
                     chooserTitle = "Bagikan ${doc.title} (${format.label})"
                 )
-                doc.title
-            }.onSuccess { title ->
+                doc.title to output
+            }.onSuccess { (title, output) ->
+                val message = if (format == ActivePageExportFormat.IMAGE_PNG) {
+                    val pageSummary = if (output.pageCount > 1) {
+                        "${output.pageCount} gambar HD"
+                    } else {
+                        "1 gambar HD"
+                    }
+                    "$title siap dibagikan ($pageSummary · ${output.rowCount} baris · ${output.columnCount} kolom)"
+                } else {
+                    "$title siap dibagikan (${format.label})"
+                }
                 _uiState.update {
                     it.copy(
                         isSharingReport = false,
-                        snackbarMessage = "$title siap dibagikan (${format.label})"
+                        snackbarMessage = message
                     )
                 }
             }.onFailure { err ->

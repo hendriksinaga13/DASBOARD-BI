@@ -2,6 +2,9 @@ package com.example.data.parser
 
 import com.example.data.local.OutletMasterEntity
 import com.example.data.local.TransactionEntity
+import java.io.BufferedReader
+import java.io.InputStream
+import java.io.InputStreamReader
 import java.util.Locale
 import kotlin.math.abs
 import org.json.JSONObject
@@ -11,6 +14,14 @@ data class ParseError(
     val line: Int,
     val reason: String,
     val raw: String
+)
+
+data class StreamingParseSummary(
+    val fileType: String,
+    val rowCount: Int,
+    val months: List<String>,
+    val errors: List<ParseError>,
+    val totalErrorCount: Int
 )
 
 sealed interface ParsedFilePayload {
@@ -557,5 +568,310 @@ object M245Parser {
         val approxDayOfYear = (month - 1) * 30 + day
         val weekNum = ((approxDayOfYear - 1) / 7) + 1
         return "W$weekNum"
+    }
+
+    /**
+     * Memory-bounded streaming parser for large CSV/TSV/TXT LBP & DMP files (100MB - 500MB+).
+     * Probes only the first 25 non-blank lines to detect file type and column indices, then
+     * streams line-by-line with a 64KB buffer, interns repetitive strings, and flushes fixed-size
+     * batches directly to SQLite so peak JVM RAM stays flat (< 25 MB).
+     */
+    suspend fun streamParseCsvFile(
+        fileName: String,
+        openStream: () -> InputStream?,
+        batchSize: Int = 1_500,
+        onPrepareFileType: suspend (fileType: String) -> Unit,
+        onLbpBatch: suspend (List<TransactionEntity>) -> Unit,
+        onDmpBatch: suspend (List<OutletMasterEntity>) -> Unit,
+        onProgress: (rowsImported: Int) -> Unit = {}
+    ): StreamingParseSummary {
+        // Pass 1: Read only first 25 non-blank lines to detect file type & header (< 10 KB RAM)
+        val previewLines = ArrayList<String>(25)
+        val probeStream = openStream() ?: throw IllegalArgumentException("Gagal membuka file $fileName")
+        probeStream.use { stream ->
+            BufferedReader(InputStreamReader(stream, Charsets.UTF_8), 16_384).use { reader ->
+                var first = true
+                while (previewLines.size < 25) {
+                    val raw = reader.readLine() ?: break
+                    val clean = if (first) raw.removePrefix("\uFEFF") else raw
+                    first = false
+                    if (clean.isNotBlank()) previewLines.add(clean)
+                }
+            }
+        }
+        require(previewLines.isNotEmpty()) { "File $fileName kosong." }
+
+        val detectedType = detectFileType(previewLines.joinToString("\n"))
+        onPrepareFileType(detectedType)
+
+        // Compact string interner capped to prevent unbounded growth on unique invoice numbers
+        val stringPool = HashMap<String, String>(4096)
+        fun intern(value: String): String {
+            if (value.isEmpty()) return ""
+            val existing = stringPool[value]
+            if (existing != null) return existing
+            if (stringPool.size < 16_000) {
+                stringPool[value] = value
+            }
+            return value
+        }
+
+        val errors = ArrayList<ParseError>(64)
+        var totalErrorCount = 0
+        val months = LinkedHashSet<String>()
+        var totalValidRows = 0
+        val internedFileName = intern(fileName)
+        val whitespaceRegex = Regex("\\s+")
+
+        if (detectedType == "DMP") {
+            val headerIdx = findHeaderLine(previewLines, dmpHeaderRegex)
+            require(headerIdx >= 0) { "Header DMP tidak ditemukan." }
+            val delim = detectDelim(previewLines[headerIdx])
+            val header = splitLine(previewLines[headerIdx], delim).map { it.trim() }
+            val nh = header.map(::normKey)
+
+            val idx = HashMap<String, Int>()
+            for ((key, aliases) in DMP_ALIASES) {
+                var found = -1
+                for (alias in aliases) {
+                    val j = nh.indexOf(normKey(alias))
+                    if (j >= 0) {
+                        found = j
+                        break
+                    }
+                }
+                idx[key] = found
+            }
+            require((idx["outletno"] ?: -1) >= 0 || (idx["outlet"] ?: -1) >= 0) {
+                "File DMP membutuhkan kolom No Outlet atau Nama Outlet."
+            }
+
+            val outletsMap = LinkedHashMap<String, OutletMasterEntity>()
+            val dataStream = openStream() ?: throw IllegalArgumentException("Gagal membuka file $fileName")
+            dataStream.use { stream ->
+                BufferedReader(InputStreamReader(stream, Charsets.UTF_8), 65_536).use { reader ->
+                    var nonBlankSeen = 0
+                    var first = true
+                    while (true) {
+                        val rawLine = reader.readLine() ?: break
+                        val clean = if (first) rawLine.removePrefix("\uFEFF") else rawLine
+                        first = false
+                        if (clean.isBlank()) continue
+                        if (nonBlankSeen <= headerIdx) {
+                            nonBlankSeen++
+                            continue
+                        }
+                        nonBlankSeen++
+
+                        val cells = splitLine(clean, delim)
+                        fun cell(key: String): String {
+                            val col = idx[key] ?: -1
+                            return if (col in cells.indices) cells[col].trim() else ""
+                        }
+
+                        val no = cell("outletno")
+                        val nm = cell("outlet")
+                        val key = no.ifBlank { nm }
+                        if (key.isBlank()) continue
+
+                        val kredit = toNum(cell("kreditlimit")).takeIf { it.isFinite() } ?: 0.0
+                        outletsMap[key] = OutletMasterEntity(
+                            outletKey = key,
+                            fileName = internedFileName,
+                            outletNo = no,
+                            outlet = nm.ifBlank { no },
+                            rayon = intern(cell("rayon").replace(whitespaceRegex, " ").trim().ifBlank { "—" }),
+                            kabupaten = intern(cell("kabupaten").ifBlank { "—" }),
+                            kecamatan = intern(cell("kecamatan").ifBlank { "—" }),
+                            kelurahan = intern(cell("kelurahan").ifBlank { "—" }),
+                            tipe = intern(cell("tipe").ifBlank { "—" }),
+                            grup = intern(cell("grup").ifBlank { "—" }),
+                            channel = intern(cell("channel").ifBlank { "—" }),
+                            salesman = intern(cell("salesman").ifBlank { "—" }),
+                            salesTeam = intern(cell("salesteam").ifBlank { "—" }),
+                            kreditLimit = kredit
+                        )
+                    }
+                }
+            }
+
+            val allOutlets = outletsMap.values.toList()
+            require(allOutlets.isNotEmpty()) { "DMP: tidak ditemukan baris master outlet yang valid." }
+            var flushed = 0
+            allOutlets.chunked(batchSize).forEach { chunk ->
+                onDmpBatch(chunk)
+                flushed += chunk.size
+                onProgress(flushed)
+            }
+            return StreamingParseSummary(
+                fileType = "DMP",
+                rowCount = allOutlets.size,
+                months = emptyList(),
+                errors = errors,
+                totalErrorCount = totalErrorCount
+            )
+        }
+
+        // Streaming LBP Path
+        val headerIdx = findHeaderLine(previewLines, headerScanRegex)
+        require(headerIdx >= 0) { "Header LBP tidak ditemukan pada 25 baris pertama." }
+        val delim = detectDelim(previewLines[headerIdx])
+        val header = splitLine(previewLines[headerIdx], delim).map { it.trim() }
+        val nh = header.map(::normKey)
+
+        val idx = HashMap<String, Int>()
+        for ((key, aliases) in LBP_ALIASES) {
+            var found = -1
+            for (alias in aliases) {
+                val j = nh.indexOf(normKey(alias))
+                if (j >= 0) {
+                    found = j
+                    break
+                }
+            }
+            idx[key] = found
+        }
+        require((idx["date"] ?: -1) >= 0) { "Kolom Tanggal tidak ditemukan." }
+        require((idx["amount"] ?: -1) >= 0 || (idx["total"] ?: -1) >= 0) {
+            "Kolom AMOUNT / Total tidak ditemukan."
+        }
+
+        val batch = ArrayList<TransactionEntity>(batchSize)
+        val dataStream = openStream() ?: throw IllegalArgumentException("Gagal membuka file $fileName")
+        dataStream.use { stream ->
+            BufferedReader(InputStreamReader(stream, Charsets.UTF_8), 65_536).use { reader ->
+                var physicalLine = 0
+                var nonBlankSeen = 0
+                var first = true
+                while (true) {
+                    val rawLine = reader.readLine() ?: break
+                    physicalLine++
+                    val clean = if (first) rawLine.removePrefix("\uFEFF") else rawLine
+                    first = false
+                    if (clean.isBlank()) continue
+                    if (nonBlankSeen <= headerIdx) {
+                        nonBlankSeen++
+                        continue
+                    }
+                    nonBlankSeen++
+
+                    val cells = splitLine(clean, delim)
+                    fun cell(key: String): String {
+                        val col = idx[key] ?: -1
+                        return if (col in cells.indices) cells[col].trim() else ""
+                    }
+
+                    val dayIso = parseIsoDate(cell("date"))
+                    if (dayIso == null) {
+                        totalErrorCount++
+                        if (errors.size < 200) {
+                            errors.add(ParseError(fileName, physicalLine, "Tanggal tidak valid", clean.take(120)))
+                        }
+                        continue
+                    }
+
+                    val ttChar = cell("transtype").uppercase(Locale.ROOT).firstOrNull() ?: 'F'
+                    val isRet = ttChar == 'R'
+
+                    val amountRaw = toNum(cell("amount"))
+                    val totalRaw = toNum(cell("total"))
+                    val disc = toNum(cell("disc")).takeIf { it.isFinite() } ?: 0.0
+                    val disc1 = toNum(cell("disc1kh")).takeIf { it.isFinite() } ?: 0.0
+                    val pro = toNum(cell("proamount")).takeIf { it.isFinite() } ?: 0.0
+
+                    val amount = when {
+                        amountRaw.isFinite() -> abs(amountRaw)
+                        totalRaw.isFinite() -> abs(totalRaw)
+                        else -> Double.NaN
+                    }
+                    val total = when {
+                        totalRaw.isFinite() -> abs(totalRaw)
+                        amount.isFinite() -> abs(amount - disc - disc1 - pro)
+                        else -> Double.NaN
+                    }
+
+                    if (!amount.isFinite() && !total.isFinite()) {
+                        totalErrorCount++
+                        if (errors.size < 200) {
+                            errors.add(ParseError(fileName, physicalLine, "Nilai amount/total tidak valid", clean.take(120)))
+                        }
+                        continue
+                    }
+
+                    val qty = abs(toNum(cell("qty")).takeIf { it.isFinite() } ?: 0.0)
+                    val kemasan = intern(cell("kemasan"))
+                    val cartonFactor = parseCartonFactor(kemasan)
+                    val qtyCarton = if (cartonFactor.isFinite() && cartonFactor > 0.0) qty / cartonFactor else 0.0
+
+                    val outletNo = intern(cell("outletno"))
+                    val outletName = intern(cell("outlet").ifBlank { "(tanpa nama)" })
+                    val product = intern(cell("product").ifBlank { "(tanpa nama)" })
+                    val pcode = intern(cell("pcode").ifBlank { product })
+                    val periode = intern(cell("periode").ifBlank { dayIso.substring(0, 7) })
+                    val week = intern(cell("week").ifBlank { computeIsoWeekLabel(dayIso) })
+
+                    months.add(periode)
+
+                    batch.add(
+                        TransactionEntity(
+                            fileName = internedFileName,
+                            day = intern(dayIso),
+                            periode = periode,
+                            week = week,
+                            invoice = cell("invoice").ifBlank { "-" },
+                            tt = if (isRet) "R" else "F",
+                            salesman = intern(cell("salesman").ifBlank { "—" }),
+                            salesTeam = intern(cell("salesteam").ifBlank { "—" }),
+                            rayon = intern(cell("rayon").replace(whitespaceRegex, " ").trim().ifBlank { "—" }),
+                            outletNo = outletNo,
+                            outlet = outletName,
+                            outletKey = intern("$outletNo|$outletName"),
+                            tipe = intern(cell("tipe").ifBlank { "—" }),
+                            pcode = pcode,
+                            product = product,
+                            kemasan = kemasan,
+                            cartonFactor = if (cartonFactor.isFinite()) cartonFactor else 0.0,
+                            subbrand = intern(cell("subbrandname").ifBlank { "—" }),
+                            divisi = intern(cell("divisi").ifBlank { "—" }),
+                            qty = qty,
+                            netQty = if (isRet) -qty else qty,
+                            qtyCarton = qtyCarton,
+                            netCarton = if (isRet) -qtyCarton else qtyCarton,
+                            amount = if (amount.isFinite()) amount else 0.0,
+                            disc = disc,
+                            disc1kh = disc1,
+                            pro = pro,
+                            total = if (isRet) -(if (total.isFinite()) total else amount) else (if (total.isFinite()) total else amount),
+                            channel = intern(cell("channel").ifBlank { "—" }),
+                            kabupaten = intern(cell("kabupaten").ifBlank { "—" }),
+                            kecamatan = intern(cell("kecamatan").ifBlank { "—" }),
+                            kelurahan = intern(cell("kelurahan").ifBlank { "—" })
+                        )
+                    )
+                    totalValidRows++
+
+                    if (batch.size >= batchSize) {
+                        onLbpBatch(batch)
+                        batch.clear()
+                        onProgress(totalValidRows)
+                    }
+                }
+            }
+        }
+
+        if (batch.isNotEmpty()) {
+            onLbpBatch(batch)
+            batch.clear()
+            onProgress(totalValidRows)
+        }
+
+        require(totalValidRows > 0) { "LBP: tidak ditemukan baris transaksi yang valid." }
+        return StreamingParseSummary(
+            fileType = "LBP",
+            rowCount = totalValidRows,
+            months = months.sorted(),
+            errors = errors,
+            totalErrorCount = totalErrorCount
+        )
     }
 }

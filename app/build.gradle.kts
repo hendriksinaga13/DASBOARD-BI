@@ -12,8 +12,8 @@ android {
         applicationId = "com.aistudio.salesintel.m245bi"
         minSdk = 24
         targetSdk = 36
-        versionCode = 20
-        versionName = "6.18-native"
+        versionCode = 26
+        versionName = "6.24-native"
     }
 
     signingConfigs {

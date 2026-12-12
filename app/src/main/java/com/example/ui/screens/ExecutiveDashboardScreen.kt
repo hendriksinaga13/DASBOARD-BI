@@ -59,7 +59,6 @@ import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.RocketLaunch
 import com.example.domain.BusinessInsightItem
-import com.example.domain.DailyActivityAnalytics
 import com.example.domain.DashboardUiState
 import com.example.domain.ExecutiveFilterType
 import com.example.domain.FilterDimension
@@ -82,9 +81,7 @@ import com.example.ui.components.ExecutiveIncentiveCard
 import com.example.ui.components.ExecutiveMustHaveCard
 import com.example.ui.components.ExecutiveNplCard
 import com.example.ui.components.ExecutiveProgramCard
-import com.example.ui.components.HomeDailyActivityCard
 import com.example.ui.components.HomeInsightSummaryCard
-import com.example.ui.components.HomeStockCard
 import com.example.ui.components.KpiAccent
 import com.example.ui.components.NplMonthlyTrendCard
 import com.example.ui.components.ScreenLocalFilterStrip
@@ -110,15 +107,9 @@ fun ExecutiveDashboardScreen(
     onLoadDemoData: () -> Unit,
     onInsightClick: (BusinessInsightItem) -> Unit = {},
     onOpenAllInsights: () -> Unit = {},
-    onOpenDailyActivity: () -> Unit = {},
-    onAddDailyActivity: (String?) -> Unit = {},
-    onShareDailyActivity: () -> Unit = {},
-    onOpenStockCard: () -> Unit = {},
-    onCreateStockCard: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val computed = uiState.computed
-    val dailyCategories = DailyActivityAnalytics.mergeCategories(uiState.dailyActivityCategories)
     val localFilter = uiState.localFilters[FilterScope.EXECUTIVE] ?: LocalFilterState()
     val filterType = uiState.executiveFilterType
     val showTarget = filterType == ExecutiveFilterType.ALL || filterType == ExecutiveFilterType.TARGET
@@ -136,22 +127,6 @@ fun ExecutiveDashboardScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         if (computed.totalRowCount == 0 && uiState.files.isEmpty()) {
-            item(key = "exec_empty_daily_activity") {
-                HomeDailyActivityCard(
-                    summary = uiState.dailyActivitySummary,
-                    categories = dailyCategories,
-                    onOpenDailyActivity = onOpenDailyActivity,
-                    onAddActivity = onAddDailyActivity,
-                    onShareToBoss = onShareDailyActivity
-                )
-            }
-            item(key = "exec_empty_stock_card") {
-                HomeStockCard(
-                    summary = uiState.stockCardSummary,
-                    onOpenStockCard = onOpenStockCard,
-                    onCreateStockCard = onCreateStockCard
-                )
-            }
             item(key = "exec_empty_data") {
                 EmptyDashboardState(
                     onOpenFilePicker = onOpenFilePicker,
@@ -171,24 +146,6 @@ fun ExecutiveDashboardScreen(
                 onRemoveLocalDimension = onRemoveLocalDimension,
                 onPromoteToGlobal = onPromoteLocalToGlobal,
                 onOpenGlobalFilter = onOpenGlobalFilter
-            )
-        }
-
-        item(key = "exec_home_daily_activity") {
-            HomeDailyActivityCard(
-                summary = uiState.dailyActivitySummary,
-                categories = dailyCategories,
-                onOpenDailyActivity = onOpenDailyActivity,
-                onAddActivity = onAddDailyActivity,
-                onShareToBoss = onShareDailyActivity
-            )
-        }
-
-        item(key = "exec_home_stock_card") {
-            HomeStockCard(
-                summary = uiState.stockCardSummary,
-                onOpenStockCard = onOpenStockCard,
-                onCreateStockCard = onCreateStockCard
             )
         }
 

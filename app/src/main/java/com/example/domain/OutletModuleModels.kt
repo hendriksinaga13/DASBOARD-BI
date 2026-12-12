@@ -175,9 +175,12 @@ object OutletFollowUpShareFormatter {
             sb.appendLine("────────────────────")
             sb.appendLine("Status: ${m.healthStatus.label}")
             sb.appendLine("Target Bln: ${M245Formatters.compactRp(m.tgtOms)} (${M245Formatters.fmtKtn(m.tgtCtn)})")
-            sb.appendLine("Realisasi: ${M245Formatters.compactRp(m.capaiOms)} (${M245Formatters.fmtKtn(m.capaiCtn)})")
-            sb.appendLine("Gap: ${if (m.gapOms >= 0) "+" else ""}${M245Formatters.compactRp(m.gapOms)}")
-            sb.appendLine("Acuan: 5W ${M245Formatters.compactRp(m.avg5wOms)} | 13W ${M245Formatters.compactRp(m.avg13wOms)} | LM ${M245Formatters.compactRp(m.avgLmOms)}")
+            if (m.elapsedHk in 1 until m.targetHk && m.pacingTgtOms > 0.0) {
+                sb.appendLine("Target MTD (HK ${m.elapsedHk}/${m.targetHk}): ${M245Formatters.compactRp(m.pacingTgtOms)}")
+            }
+            sb.appendLine("Realisasi Neto: ${M245Formatters.compactRp(m.capaiOms)} (${M245Formatters.fmtKtn(m.capaiCtn)})")
+            sb.appendLine("Gap Bln: ${if (m.gapOms >= 0) "+" else ""}${M245Formatters.compactRp(m.gapOms)}")
+            sb.appendLine("Acuan 50/30/20: 5W ${M245Formatters.compactRp(m.avg5wOms)} | 13W ${M245Formatters.compactRp(m.avg13wOms)} | LM ${M245Formatters.compactRp(m.avgLmOms)}")
         }
         if (profile.topSkus.isNotEmpty()) {
             sb.appendLine("────────────────────")

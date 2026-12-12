@@ -509,6 +509,50 @@ interface M245Dao {
         insertDbTransferLog(log)
     }
 
+    // ===================== STAGE 2 ROLLUP & ARCHIVE QUERIES =====================
+
+    @Query("SELECT COUNT(*) FROM summary_monthly_outlet")
+    suspend fun getMonthlyRollupCountOnce(): Int
+
+    @Query("SELECT COUNT(*) FROM summary_weekly_outlet")
+    suspend fun getWeeklyRollupCountOnce(): Int
+
+    @Query("SELECT COUNT(*) FROM summary_sku_recency")
+    suspend fun getSkuRecencyCountOnce(): Int
+
+    @Query("SELECT COUNT(DISTINCT periode) FROM summary_monthly_outlet WHERE isArchived = 1")
+    suspend fun getArchivedPeriodCountOnce(): Int
+
+    @Query("SELECT DISTINCT periode FROM summary_monthly_outlet WHERE isArchived = 1 ORDER BY periode ASC")
+    suspend fun getArchivedPeriodsOnce(): List<String>
+
+    @Query("SELECT * FROM summary_sku_recency ORDER BY latestDay DESC, latestTxId DESC, totalCarton DESC LIMIT :limit")
+    fun observeTopRecentSkus(limit: Int = 50): Flow<List<SkuRecencySummaryEntity>>
+
+    @Query("SELECT * FROM summary_sku_recency ORDER BY latestDay DESC, latestTxId DESC, totalCarton DESC LIMIT :limit")
+    suspend fun getTopRecentSkusOnce(limit: Int = 50): List<SkuRecencySummaryEntity>
+
+    @Query("SELECT * FROM summary_weekly_outlet WHERE outletKey = :outletKey ORDER BY periode DESC, week DESC")
+    suspend fun getWeeklySummariesForOutletOnce(outletKey: String): List<WeeklyOutletSummaryEntity>
+
+    @Query("SELECT COUNT(*) FROM transactions WHERE periode IN (:periods)")
+    suspend fun getTransactionCountByPeriodsOnce(periods: List<String>): Int
+
+    @Query("DELETE FROM transactions WHERE periode IN (:periods)")
+    suspend fun deleteTransactionsByPeriods(periods: List<String>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSkuRecencyRollups(rows: List<SkuRecencySummaryEntity>)
+
+    @Query("DELETE FROM summary_monthly_outlet")
+    suspend fun clearMonthlyRollups()
+
+    @Query("DELETE FROM summary_weekly_outlet")
+    suspend fun clearWeeklyRollups()
+
+    @Query("DELETE FROM summary_sku_recency")
+    suspend fun clearSkuRecencyRollups()
+
     @Transaction
     suspend fun clearAllData() {
         clearTransactions()
@@ -522,5 +566,9 @@ interface M245Dao {
         clearStockCards()
         clearLastUsedFilterPreset()
         clearFiles()
+        clearMonthlyRollups()
+        clearWeeklyRollups()
+        clearSkuRecencyRollups()
     }
 }
+

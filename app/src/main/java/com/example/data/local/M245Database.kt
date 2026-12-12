@@ -24,9 +24,12 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         DailyActivityEntity::class,
         DailyActivityCategoryEntity::class,
         ProductMasterEntity::class,
-        StockCardEntity::class
+        StockCardEntity::class,
+        MonthlyOutletSummaryEntity::class,
+        WeeklyOutletSummaryEntity::class,
+        SkuRecencySummaryEntity::class
     ],
-    version = 13,
+    version = 14,
     exportSchema = false
 )
 abstract class M245Database : RoomDatabase() {
@@ -411,6 +414,110 @@ abstract class M245Database : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_13_14 = object : Migration(13, 14) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `summary_monthly_outlet` (
+                        `periode` TEXT NOT NULL,
+                        `outletKey` TEXT NOT NULL,
+                        `outletNo` TEXT NOT NULL,
+                        `outlet` TEXT NOT NULL,
+                        `salesman` TEXT NOT NULL,
+                        `rayon` TEXT NOT NULL,
+                        `divisi` TEXT NOT NULL,
+                        `netOmset` REAL NOT NULL,
+                        `netCarton` REAL NOT NULL,
+                        `grossAmount` REAL NOT NULL,
+                        `returnAmount` REAL NOT NULL,
+                        `invoiceCount` INTEGER NOT NULL,
+                        `skuCount` INTEGER NOT NULL,
+                        `isArchived` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`periode`, `outletKey`, `salesman`, `rayon`, `divisi`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_summary_monthly_outlet_periode` ON `summary_monthly_outlet` (`periode`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_summary_monthly_outlet_isArchived` ON `summary_monthly_outlet` (`isArchived`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_summary_monthly_outlet_outletKey` ON `summary_monthly_outlet` (`outletKey`)"
+                )
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `summary_weekly_outlet` (
+                        `periode` TEXT NOT NULL,
+                        `week` TEXT NOT NULL,
+                        `outletKey` TEXT NOT NULL,
+                        `salesman` TEXT NOT NULL,
+                        `rayon` TEXT NOT NULL,
+                        `latestDay` TEXT NOT NULL,
+                        `netOmset` REAL NOT NULL,
+                        `netCarton` REAL NOT NULL,
+                        `invoiceCount` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`periode`, `week`, `outletKey`, `salesman`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_summary_weekly_outlet_periode_week` ON `summary_weekly_outlet` (`periode`, `week`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_summary_weekly_outlet_outletKey` ON `summary_weekly_outlet` (`outletKey`)"
+                )
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `summary_sku_recency` (
+                        `skuKey` TEXT NOT NULL,
+                        `pcode` TEXT NOT NULL,
+                        `productName` TEXT NOT NULL,
+                        `divisi` TEXT NOT NULL,
+                        `divisiOrder` INTEGER NOT NULL,
+                        `unit` TEXT NOT NULL,
+                        `latestDay` TEXT NOT NULL,
+                        `latestTxId` INTEGER NOT NULL,
+                        `totalCarton` REAL NOT NULL,
+                        `outletCount` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`skuKey`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_summary_sku_recency_divisiOrder_latestDay` ON `summary_sku_recency` (`divisiOrder`, `latestDay`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_summary_sku_recency_latestDay` ON `summary_sku_recency` (`latestDay`)"
+                )
+            }
+        }
+
+        private val PERFORMANCE_CALLBACK = object : Callback() {
+            override fun onOpen(db: SupportSQLiteDatabase) {
+                super.onOpen(db)
+                // Safe WAL-compatible tuning for large multi-hundred-MB LBP datasets
+                runSafePragma(db, "PRAGMA synchronous = NORMAL")
+                runSafePragma(db, "PRAGMA temp_store = MEMORY")
+                runSafePragma(db, "PRAGMA cache_size = -16000")
+                runSafePragma(db, "PRAGMA busy_timeout = 5000")
+            }
+        }
+
+        private fun runSafePragma(db: SupportSQLiteDatabase, sql: String) {
+            runCatching {
+                db.query(sql).use { cursor ->
+                    if (cursor.count > 0) cursor.moveToFirst()
+                }
+            }
+        }
+
         fun getInstance(context: Context): M245Database {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -418,6 +525,8 @@ abstract class M245Database : RoomDatabase() {
                     M245Database::class.java,
                     "m245_sales_intel.db"
                 )
+                    .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
+                    .addCallback(PERFORMANCE_CALLBACK)
                     .addMigrations(
                         MIGRATION_1_2,
                         MIGRATION_2_3,
@@ -430,7 +539,8 @@ abstract class M245Database : RoomDatabase() {
                         MIGRATION_9_10,
                         MIGRATION_10_11,
                         MIGRATION_11_12,
-                        MIGRATION_12_13
+                        MIGRATION_12_13,
+                        MIGRATION_13_14
                     )
                     .fallbackToDestructiveMigration(true)
                     .build()

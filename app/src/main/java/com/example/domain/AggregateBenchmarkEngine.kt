@@ -387,11 +387,13 @@ object AggregateBenchmarkEngine {
 
         val lmWeeks = max(1, lmSeenWeeks.size)
         val lyWeeks = max(1, lySeenWeeks.size)
+        val w5Divisor = max(1, minOf(5, anchor.w5Keys.size)).toDouble()
+        val w13Divisor = max(1, minOf(13, anchor.w13Keys.size)).toDouble()
 
-        val avg5wOmset = if (has5w) w5Omset / 5.0 else null
-        val avg5wCarton = if (has5w) w5Carton / 5.0 else null
-        val avg13wOmset = if (has13w) w13Omset / 13.0 else null
-        val avg13wCarton = if (has13w) w13Carton / 13.0 else null
+        val avg5wOmset = if (has5w) w5Omset / w5Divisor else null
+        val avg5wCarton = if (has5w) w5Carton / w5Divisor else null
+        val avg13wOmset = if (has13w) w13Omset / w13Divisor else null
+        val avg13wCarton = if (has13w) w13Carton / w13Divisor else null
         val totalLmOmset = if (hasLm) lmOmset else null
         val avgLmWeeklyOmset = if (hasLm) lmOmset / lmWeeks.toDouble() else null
         val totalLmCarton = if (hasLm) lmCarton else null
@@ -442,12 +444,12 @@ object AggregateBenchmarkEngine {
             val cur = entityCurMap[key]
             val hist = entityHistMap[key]
             val curW = if (cur != null) cur.omset / currentWeeks.toDouble() else 0.0
-            val a5Oms = (hist?.oms5w ?: 0.0) / 5.0
-            val a13Oms = (hist?.oms13w ?: 0.0) / 13.0
+            val a5Oms = if (has5w) (hist?.oms5w ?: 0.0) / w5Divisor else 0.0
+            val a13Oms = if (has13w) (hist?.oms13w ?: 0.0) / w13Divisor else 0.0
             val totLmOms = hist?.omsLm ?: 0.0
             val aLmOms = if (hasLm) totLmOms / lmWeeks.toDouble() else 0.0
-            val a5Ctn = (hist?.ctn5w ?: 0.0) / 5.0
-            val a13Ctn = (hist?.ctn13w ?: 0.0) / 13.0
+            val a5Ctn = if (has5w) (hist?.ctn5w ?: 0.0) / w5Divisor else 0.0
+            val a13Ctn = if (has13w) (hist?.ctn13w ?: 0.0) / w13Divisor else 0.0
             val totLmCtn = hist?.ctnLm ?: 0.0
             val aLmCtn = if (hasLm) totLmCtn / lmWeeks.toDouble() else 0.0
 

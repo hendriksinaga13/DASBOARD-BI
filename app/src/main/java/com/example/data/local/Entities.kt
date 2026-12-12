@@ -366,6 +366,75 @@ data class StockCardEntity(
     val updatedAt: Long = System.currentTimeMillis()
 )
 
+@Entity(
+    tableName = "summary_monthly_outlet",
+    primaryKeys = ["periode", "outletKey", "salesman", "rayon", "divisi"],
+    indices = [
+        Index(value = ["periode"]),
+        Index(value = ["isArchived"]),
+        Index(value = ["outletKey"])
+    ]
+)
+data class MonthlyOutletSummaryEntity(
+    val periode: String,
+    val outletKey: String,
+    val outletNo: String = "",
+    val outlet: String = "",
+    val salesman: String,
+    val rayon: String,
+    val divisi: String,
+    val netOmset: Double = 0.0,
+    val netCarton: Double = 0.0,
+    val grossAmount: Double = 0.0,
+    val returnAmount: Double = 0.0,
+    val invoiceCount: Int = 0,
+    val skuCount: Int = 0,
+    val isArchived: Int = 0, // 0 = active hot rollup, 1 = permanently archived (> 4 months)
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "summary_weekly_outlet",
+    primaryKeys = ["periode", "week", "outletKey", "salesman"],
+    indices = [
+        Index(value = ["periode", "week"]),
+        Index(value = ["outletKey"])
+    ]
+)
+data class WeeklyOutletSummaryEntity(
+    val periode: String,
+    val week: String,
+    val outletKey: String,
+    val salesman: String,
+    val rayon: String = "",
+    val latestDay: String = "",
+    val netOmset: Double = 0.0,
+    val netCarton: Double = 0.0,
+    val invoiceCount: Int = 0,
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "summary_sku_recency",
+    indices = [
+        Index(value = ["divisiOrder", "latestDay"]),
+        Index(value = ["latestDay"])
+    ]
+)
+data class SkuRecencySummaryEntity(
+    @PrimaryKey val skuKey: String,
+    val pcode: String = "",
+    val productName: String,
+    val divisi: String = "",
+    val divisiOrder: Int = Int.MAX_VALUE,
+    val unit: String = "carton",
+    val latestDay: String = "",
+    val latestTxId: Long = 0L,
+    val totalCarton: Double = 0.0,
+    val outletCount: Int = 0,
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
 
 
 

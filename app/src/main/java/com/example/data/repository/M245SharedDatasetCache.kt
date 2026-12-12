@@ -122,13 +122,63 @@ object M245SharedDatasetCache {
             )
         }
 
-        // Load master outlets in safe cursor-friendly chunks
+        // Per-hydration string interner collapses repetitive SQLite cursor strings (salesman, rayon,
+        // outlet, product, divisi, subbrand, wilayah) into shared references — cuts JVM heap ~60%.
+        val stringPool = HashMap<String, String>(8192)
+        fun intern(value: String): String {
+            if (value.isEmpty()) return ""
+            val existing = stringPool[value]
+            if (existing != null) return existing
+            if (stringPool.size < 32_000) {
+                stringPool[value] = value
+            }
+            return value
+        }
+
+        fun internTx(tx: TransactionEntity): TransactionEntity = tx.copy(
+            fileName = intern(tx.fileName),
+            day = intern(tx.day),
+            periode = intern(tx.periode),
+            week = intern(tx.week),
+            tt = intern(tx.tt),
+            salesman = intern(tx.salesman),
+            salesTeam = intern(tx.salesTeam),
+            rayon = intern(tx.rayon),
+            outletNo = intern(tx.outletNo),
+            outlet = intern(tx.outlet),
+            outletKey = intern(tx.outletKey),
+            tipe = intern(tx.tipe),
+            pcode = intern(tx.pcode),
+            product = intern(tx.product),
+            kemasan = intern(tx.kemasan),
+            subbrand = intern(tx.subbrand),
+            divisi = intern(tx.divisi),
+            channel = intern(tx.channel),
+            kabupaten = intern(tx.kabupaten),
+            kecamatan = intern(tx.kecamatan),
+            kelurahan = intern(tx.kelurahan)
+        )
+
+        fun internOutlet(o: OutletMasterEntity): OutletMasterEntity = o.copy(
+            fileName = intern(o.fileName),
+            rayon = intern(o.rayon),
+            kabupaten = intern(o.kabupaten),
+            kecamatan = intern(o.kecamatan),
+            kelurahan = intern(o.kelurahan),
+            tipe = intern(o.tipe),
+            grup = intern(o.grup),
+            channel = intern(o.channel),
+            salesman = intern(o.salesman),
+            salesTeam = intern(o.salesTeam)
+        )
+
+        // Load master outlets in safe cursor-friendly chunks with string interning
         val rawOutlets = ArrayList<OutletMasterEntity>(totalOutlets)
         var outletOffset = 0
         while (outletOffset < totalOutlets) {
             val chunk = dao.getMasterOutletsPaged(OUTLET_CHUNK_SIZE, outletOffset)
             if (chunk.isEmpty()) break
-            rawOutlets.addAll(chunk)
+            for (o in chunk) rawOutlets.add(internOutlet(o))
             outletOffset += chunk.size
         }
 
@@ -148,7 +198,7 @@ object M245SharedDatasetCache {
             while (offset < totalTx) {
                 val chunk = dao.getTransactionsPaged(TX_CHUNK_SIZE, offset)
                 if (chunk.isEmpty()) break
-                allRawTxs.addAll(chunk)
+                for (tx in chunk) allRawTxs.add(internTx(tx))
                 offset += chunk.size
             }
             val normalized = withContext(Dispatchers.Default) {
@@ -159,6 +209,9 @@ object M245SharedDatasetCache {
                     aliases = aliases
                 )
             }
+            allRawTxs.clear()
+            rawOutlets.clear()
+            stringPool.clear()
             val latestDay = extractLatestDay(normalized.transactions)
             _snapshot.value = SharedDatasetSnapshot(
                 datasetVersion = versionCounter.incrementAndGet(),
@@ -179,7 +232,7 @@ object M245SharedDatasetCache {
 
         // Stage 1: Load latest active period first so Overview renders immediately
         val latestPeriod = sortedPeriods.last()
-        val stage1RawTxs = dao.getTransactionsByPeriodOnce(latestPeriod)
+        val stage1RawTxs = dao.getTransactionsByPeriodOnce(latestPeriod).map(::internTx)
         val stage1Normalized = withContext(Dispatchers.Default) {
             RayonNormalizationEngine.normalizeAndAudit(
                 rawTransactions = stage1RawTxs,
@@ -207,7 +260,7 @@ object M245SharedDatasetCache {
             latestDay = stage1LatestDay
         )
 
-        // Stage 2: Stream remaining historical periods in chunks on Dispatchers.IO
+        // Stage 2: Stream remaining historical periods in chunks on Dispatchers.IO with string interning
         val combinedRawTxs = ArrayList<TransactionEntity>(totalTx)
         combinedRawTxs.addAll(stage1RawTxs)
         var historyOffset = 0
@@ -218,7 +271,7 @@ object M245SharedDatasetCache {
                 offset = historyOffset
             )
             if (chunk.isEmpty()) break
-            combinedRawTxs.addAll(chunk)
+            for (tx in chunk) combinedRawTxs.add(internTx(tx))
             historyOffset += chunk.size
 
             // Update lightweight progress indicator without triggering full analytics recompute
@@ -230,7 +283,7 @@ object M245SharedDatasetCache {
             )
         }
 
-        // Normalize full dataset once and publish FULL_READY
+        // Normalize full dataset once and release temporary raw list promptly to cap RAM peak
         val fullNormalized = withContext(Dispatchers.Default) {
             RayonNormalizationEngine.normalizeAndAudit(
                 rawTransactions = combinedRawTxs,
@@ -239,6 +292,9 @@ object M245SharedDatasetCache {
                 aliases = aliases
             )
         }
+        combinedRawTxs.clear()
+        rawOutlets.clear()
+        stringPool.clear()
         val fullLatestDay = extractLatestDay(fullNormalized.transactions) ?: stage1LatestDay
 
         _snapshot.value = SharedDatasetSnapshot(

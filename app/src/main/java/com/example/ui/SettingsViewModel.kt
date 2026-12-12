@@ -76,8 +76,6 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     private val _overviewFilter = MutableStateFlow(FilterState() to LocalFilterState())
     private val _isLazyActive = MutableStateFlow(true)
 
-    private var cachedTransactions: List<TransactionEntity> = emptyList()
-    private var cachedOutlets: List<OutletMasterEntity> = emptyList()
     private var cachedCatalogSignature: Triple<Long, Int, Int>? = null
     private var cachedCatalog: SharedCatalog = SharedCatalog()
     private var lastComputedSignature: SettingsComputeSignature? = null
@@ -110,8 +108,6 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             }.collectLatest { bundle ->
                 val normTxs = bundle.dataset.transactions
                 val normOutlets = bundle.dataset.masterOutlets
-                cachedTransactions = normTxs
-                cachedOutlets = normOutlets
 
                 // While Stage 1 initial load is still in progress, show skeleton and wait
                 if (bundle.dataset.hydrationPhase == DatasetHydrationPhase.IDLE ||
@@ -875,8 +871,9 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             _state.update { it.copy(previewMustHaveEvaluation = null) }
             return
         }
-        val txs = cachedTransactions
-        val outlets = cachedOutlets
+        val dataset = repository.sharedDatasetFlow.value
+        val txs = dataset.transactions
+        val outlets = dataset.masterOutlets
         val catalog = _state.value.catalog
         val hkConfig = _state.value.hkConfig
         viewModelScope.launch {
@@ -1252,14 +1249,8 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                 return active.startDate to active.endDate
             }
         }
-        val validDays = cachedTransactions
-            .asSequence()
-            .map { it.day.trim() }
-            .filter { it.length >= 10 }
-            .sorted()
-            .toList()
-        if (validDays.isNotEmpty()) {
-            val latest = validDays.last()
+        val latest = repository.sharedDatasetFlow.value.latestDay
+        if (!latest.isNullOrBlank() && latest.length >= 10) {
             val monthSummary = HkCalendarEngine.calculateMonthSummary(latest.substring(0, 7), _state.value.hkConfig)
             if (monthSummary.isValidRange) {
                 return monthSummary.startDate to monthSummary.endDate

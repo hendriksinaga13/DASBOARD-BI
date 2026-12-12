@@ -1,6 +1,7 @@
 package com.example.domain
 
 import com.example.data.local.ProductMasterEntity
+import com.example.data.local.SkuRecencySummaryEntity
 import com.example.data.local.StockCardEntity
 import com.example.data.local.TransactionEntity
 import java.text.SimpleDateFormat
@@ -15,6 +16,7 @@ import org.json.JSONObject
 data class StockCardItem(
     val pcode: String = "",
     val productName: String = "",
+    val divisi: String = "",
     val unit: String = "carton",
     val avgWeeklyQty: Double = 0.0,
     val currentStock: Double = 0.0,
@@ -53,10 +55,49 @@ data class StockCardKpiSummary(
 object StockCardEngine {
 
     const val DEFAULT_BUFFER_WEEKS = 2.0
+    const val DEFAULT_MAX_AUTO_SKUS = 50
+    private val DIVISION_NUMBER_REGEX = Regex("\\d+")
 
     fun todayIso(): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
 
     fun nowTimeHm(): String = SimpleDateFormat("HH:mm", Locale.US).format(Date())
+
+    fun cleanDivision(raw: String?): String {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty() || trimmed == "—" || trimmed == "-" || trimmed.equals("null", ignoreCase = true)) {
+            return ""
+        }
+        val pureNumber = trimmed.toIntOrNull()
+        return if (pureNumber != null) "Div $pureNumber" else trimmed
+    }
+
+    /**
+     * Extracts the smallest leading numeric division identifier (e.g. "Div 5" -> 5, "06-Biskuit" -> 6,
+     * "Div 16" -> 16) so division groups sort numerically ascending instead of alphabetically.
+     */
+    fun extractDivisionNumber(divisi: String?): Int {
+        val cleaned = cleanDivision(divisi)
+        if (cleaned.isEmpty()) return Int.MAX_VALUE
+        return DIVISION_NUMBER_REGEX.find(cleaned)?.value?.toIntOrNull() ?: Int.MAX_VALUE
+    }
+
+    fun shortDivisionLabel(divisi: String?): String {
+        val cleaned = cleanDivision(divisi)
+        if (cleaned.isEmpty()) return ""
+        val num = DIVISION_NUMBER_REGEX.find(cleaned)?.value?.toIntOrNull()
+        return if (num != null) "Div $num" else cleaned.take(10)
+    }
+
+    fun sortItemsByDivision(items: List<StockCardItem>): List<StockCardItem> {
+        return items.sortedWith(
+            compareBy<StockCardItem>(
+                { extractDivisionNumber(it.divisi) },
+                { cleanDivision(it.divisi).lowercase(Locale.ROOT) },
+                { -it.avgWeeklyQty },
+                { it.productName.lowercase(Locale.ROOT) }
+            )
+        )
+    }
 
     fun formatQty(value: Double): String {
         if (!value.isFinite()) return "0"
@@ -92,6 +133,7 @@ object StockCardEngine {
                     StockCardItem(
                         pcode = o.optString("pcode", "").trim(),
                         productName = name,
+                        divisi = cleanDivision(o.optString("divisi", "")),
                         unit = o.optString("unit", "carton").trim().ifBlank { "carton" },
                         avgWeeklyQty = o.optDouble("avgWeeklyQty", 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0,
                         currentStock = o.optDouble("currentStock", 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0,
@@ -113,6 +155,8 @@ object StockCardEngine {
                 JSONObject().apply {
                     put("pcode", item.pcode.trim())
                     put("productName", item.productName.trim())
+                    val cleanDiv = cleanDivision(item.divisi)
+                    if (cleanDiv.isNotEmpty()) put("divisi", cleanDiv)
                     put("unit", item.unit.trim().ifBlank { "carton" })
                     put("avgWeeklyQty", item.avgWeeklyQty.coerceAtLeast(0.0))
                     put("currentStock", item.currentStock.coerceAtLeast(0.0))
@@ -175,29 +219,150 @@ object StockCardEngine {
     }
 
     /**
-     * Builds smart SKU rows with auto-computed Saran Order from LBP transaction history for an outlet.
+     * Fast Stage 2 rollup path: reads pre-indexed newest <=50 LBP SKUs directly from SQLite
+     * [skuRecencyRollup] (zero full-dataset catalog scan), enriches with outlet-specific weekly
+     * velocity when an outlet is chosen, and sorts ascending by smallest numeric division.
+     */
+    fun buildSuggestedItemsFromRollup(
+        outletKey: String,
+        outletName: String,
+        skuRecencyRollup: List<SkuRecencySummaryEntity>,
+        transactions: List<TransactionEntity>,
+        productMaster: List<ProductMasterEntity>,
+        maxAutoRows: Int = DEFAULT_MAX_AUTO_SKUS
+    ): List<StockCardItem> {
+        if (skuRecencyRollup.isEmpty()) {
+            return buildSuggestedItemsForOutlet(
+                outletKey = outletKey,
+                outletName = outletName,
+                transactions = transactions,
+                productMaster = productMaster,
+                maxAutoRows = maxAutoRows
+            )
+        }
+
+        val normKey = outletKey.trim().lowercase(Locale.ROOT)
+        val normName = outletName.trim().lowercase(Locale.ROOT)
+        val masterByPcode = productMaster.associateBy { it.pcode.trim().uppercase(Locale.ROOT) }
+        val masterByName = productMaster.associateBy { it.productName.trim().lowercase(Locale.ROOT) }
+
+        val outletCartonByKey = HashMap<String, Double>()
+        var activeWeeks = 1
+        if (normKey.isNotEmpty() || normName.isNotEmpty()) {
+            val weekSet = HashSet<String>()
+            var hasFakturForOutlet = false
+            for (tx in transactions) {
+                val matchOutlet = (normKey.isNotEmpty() && tx.outletKey.trim().lowercase(Locale.ROOT) == normKey) ||
+                    (normName.isNotEmpty() && tx.outlet.trim().lowercase(Locale.ROOT) == normName)
+                if (!matchOutlet) continue
+                if (tx.tt == "F") {
+                    hasFakturForOutlet = true
+                }
+            }
+            for (tx in transactions) {
+                if (hasFakturForOutlet && tx.tt != "F") continue
+                val matchOutlet = (normKey.isNotEmpty() && tx.outletKey.trim().lowercase(Locale.ROOT) == normKey) ||
+                    (normName.isNotEmpty() && tx.outlet.trim().lowercase(Locale.ROOT) == normName)
+                if (!matchOutlet) continue
+                val pName = tx.product.trim()
+                if (pName.isEmpty() || pName == "—") continue
+                val w = tx.week.trim()
+                if (w.isNotEmpty()) weekSet.add("${tx.periode}|$w")
+                else if (tx.day.length >= 7) weekSet.add(tx.day.take(7))
+                val pcode = tx.pcode.trim()
+                val key = pcode.uppercase(Locale.ROOT).ifBlank { pName.lowercase(Locale.ROOT) }
+                outletCartonByKey[key] = (outletCartonByKey[key] ?: 0.0) + resolveTxCartonQty(tx)
+            }
+            activeWeeks = weekSet.size.coerceAtLeast(1).coerceAtMost(8)
+        }
+
+        val topNewest = skuRecencyRollup
+            .take(maxAutoRows)
+            .sortedWith(
+                compareBy<SkuRecencySummaryEntity>(
+                    { it.divisiOrder },
+                    { cleanDivision(it.divisi).lowercase(Locale.ROOT) },
+                    { -(outletCartonByKey[it.skuKey] ?: 0.0) },
+                    { it.productName.lowercase(Locale.ROOT) }
+                )
+            )
+
+        return topNewest.map { sku ->
+            val master = masterByPcode[sku.pcode.trim().uppercase(Locale.ROOT)]
+                ?: masterByName[sku.productName.trim().lowercase(Locale.ROOT)]
+            val resolvedUnit = master?.unit?.trim()?.ifBlank { sku.unit } ?: sku.unit.ifBlank { "carton" }
+            val resolvedDiv = cleanDivision(sku.divisi).ifEmpty { cleanDivision(master?.divisi) }
+            val outletQty = outletCartonByKey[sku.skuKey] ?: 0.0
+            val roundedAvg = if (outletQty > 0.0) {
+                val avgWeekly = (outletQty / activeWeeks.toDouble()).coerceAtLeast(0.5)
+                kotlin.math.round(avgWeekly * 10.0) / 10.0
+            } else {
+                0.0
+            }
+            val suggested = if (roundedAvg > 0.0) {
+                computeAutoSuggestedOrder(roundedAvg, currentStock = 0.0)
+            } else {
+                0.0
+            }
+            StockCardItem(
+                pcode = sku.pcode.trim(),
+                productName = sku.productName.trim(),
+                divisi = resolvedDiv,
+                unit = resolvedUnit,
+                avgWeeklyQty = roundedAvg,
+                currentStock = 0.0,
+                suggestedOrder = suggested,
+                actualOrder = 0.0,
+                manualSuggestionOverride = false
+            )
+        }
+    }
+
+    /**
+     * Loads up to [maxAutoRows] (default 50) newest distinct SKUs across LBP transactions,
+     * enriches each SKU with outlet-specific weekly average & auto-computed Saran Order where
+     * outlet history exists, and sorts the final list ascending by smallest numeric division group.
      */
     fun buildSuggestedItemsForOutlet(
         outletKey: String,
         outletName: String,
         transactions: List<TransactionEntity>,
         productMaster: List<ProductMasterEntity>,
-        maxAutoRows: Int = 10
+        maxAutoRows: Int = DEFAULT_MAX_AUTO_SKUS
     ): List<StockCardItem> {
         val normKey = outletKey.trim().lowercase(Locale.ROOT)
         val normName = outletName.trim().lowercase(Locale.ROOT)
-        if (normKey.isEmpty() && normName.isEmpty()) return emptyList()
 
         val masterByPcode = productMaster.associateBy { it.pcode.trim().uppercase(Locale.ROOT) }
         val masterByName = productMaster.associateBy { it.productName.trim().lowercase(Locale.ROOT) }
 
-        val outletTx = transactions.filter { tx ->
-            tx.tt == "F" && (
+        val lbpFaktur = transactions.filter { it.tt == "F" }.ifEmpty { transactions }
+
+        if (lbpFaktur.isEmpty()) {
+            if (productMaster.isEmpty()) return emptyList()
+            return productMaster
+                .filter { it.productName.isNotBlank() && it.productName.trim() != "—" }
+                .take(maxAutoRows)
+                .map { m ->
+                    StockCardItem(
+                        pcode = m.pcode.trim(),
+                        productName = m.productName.trim(),
+                        divisi = cleanDivision(m.divisi),
+                        unit = m.unit.trim().ifBlank { "carton" }
+                    )
+                }
+                .let { sortItemsByDivision(it) }
+        }
+
+        // Compute outlet-specific history for accurate avgWeeklyQty & Saran Order per SKU
+        val outletTx = if (normKey.isNotEmpty() || normName.isNotEmpty()) {
+            lbpFaktur.filter { tx ->
                 (normKey.isNotEmpty() && tx.outletKey.trim().lowercase(Locale.ROOT) == normKey) ||
                     (normName.isNotEmpty() && tx.outlet.trim().lowercase(Locale.ROOT) == normName)
-                )
+            }
+        } else {
+            emptyList()
         }
-        if (outletTx.isEmpty()) return emptyList()
 
         val activeWeeks = outletTx
             .mapNotNull { tx ->
@@ -209,57 +374,118 @@ object StockCardEngine {
             .coerceAtLeast(1)
             .coerceAtMost(8)
 
-        data class SkuAcc(
-            val pcode: String,
-            val productName: String,
-            val unit: String,
-            var totalCarton: Double = 0.0,
-            var txCount: Int = 0
-        )
-
-        val accMap = LinkedHashMap<String, SkuAcc>()
+        val outletCartonByKey = HashMap<String, Double>()
         outletTx.forEach { tx ->
             val pName = tx.product.trim()
             if (pName.isEmpty() || pName == "—") return@forEach
             val pcode = tx.pcode.trim()
             val key = pcode.uppercase(Locale.ROOT).ifBlank { pName.lowercase(Locale.ROOT) }
-            val master = masterByPcode[pcode.uppercase(Locale.ROOT)] ?: masterByName[pName.lowercase(Locale.ROOT)]
-            val unit = master?.unit?.ifBlank { "carton" } ?: "carton"
-            val qty = when {
-                tx.netCarton.isFinite() && abs(tx.netCarton) > 0.0 -> abs(tx.netCarton)
-                tx.qtyCarton.isFinite() && abs(tx.qtyCarton) > 0.0 -> abs(tx.qtyCarton)
-                tx.netQty.isFinite() && abs(tx.netQty) > 0.0 -> abs(tx.netQty)
-                else -> 0.0
-            }
-            val acc = accMap.getOrPut(key) {
-                SkuAcc(
-                    pcode = pcode,
-                    productName = master?.productName?.ifBlank { pName } ?: pName,
-                    unit = unit
-                )
-            }
-            acc.totalCarton += qty
-            acc.txCount += 1
+            val qty = resolveTxCartonQty(tx)
+            outletCartonByKey[key] = (outletCartonByKey[key] ?: 0.0) + qty
         }
 
-        return accMap.values
-            .sortedByDescending { it.totalCarton }
-            .take(maxAutoRows)
-            .map { acc ->
-                val avgWeekly = (acc.totalCarton / activeWeeks.toDouble()).coerceAtLeast(0.5)
-                val roundedAvg = kotlin.math.round(avgWeekly * 10.0) / 10.0
-                val suggested = computeAutoSuggestedOrder(roundedAvg, currentStock = 0.0)
-                StockCardItem(
-                    pcode = acc.pcode,
-                    productName = acc.productName,
-                    unit = acc.unit,
-                    avgWeeklyQty = roundedAvg,
-                    currentStock = 0.0,
-                    suggestedOrder = suggested,
-                    actualOrder = 0.0,
-                    manualSuggestionOverride = false
+        data class LbpSkuAcc(
+            val key: String,
+            var pcode: String,
+            var productName: String,
+            var divisi: String,
+            var unit: String,
+            var latestDateKey: String = "",
+            var latestTxId: Long = 0L,
+            var totalLbpCarton: Double = 0.0
+        )
+
+        val accMap = LinkedHashMap<String, LbpSkuAcc>()
+        lbpFaktur.forEach { tx ->
+            val pName = tx.product.trim()
+            if (pName.isEmpty() || pName == "—") return@forEach
+            val pcode = tx.pcode.trim()
+            val key = pcode.uppercase(Locale.ROOT).ifBlank { pName.lowercase(Locale.ROOT) }
+            val master = masterByPcode[pcode.uppercase(Locale.ROOT)] ?: masterByName[pName.lowercase(Locale.ROOT)]
+            val unit = master?.unit?.trim()?.ifBlank { "carton" } ?: "carton"
+            val txDiv = cleanDivision(tx.divisi).ifEmpty { cleanDivision(master?.divisi) }
+            val dateKey = tx.day.trim().ifBlank { tx.periode.trim() }
+            val qty = resolveTxCartonQty(tx)
+
+            val existing = accMap[key]
+            if (existing == null) {
+                accMap[key] = LbpSkuAcc(
+                    key = key,
+                    pcode = pcode,
+                    productName = master?.productName?.trim()?.ifBlank { pName } ?: pName,
+                    divisi = txDiv,
+                    unit = unit,
+                    latestDateKey = dateKey,
+                    latestTxId = tx.id,
+                    totalLbpCarton = qty
                 )
+            } else {
+                existing.totalLbpCarton += qty
+                if (dateKey > existing.latestDateKey || (dateKey == existing.latestDateKey && tx.id > existing.latestTxId)) {
+                    existing.latestDateKey = dateKey
+                    existing.latestTxId = tx.id
+                    if (txDiv.isNotEmpty()) existing.divisi = txDiv
+                } else if (existing.divisi.isEmpty() && txDiv.isNotEmpty()) {
+                    existing.divisi = txDiv
+                }
+                if (existing.pcode.isEmpty() && pcode.isNotEmpty()) existing.pcode = pcode
             }
+        }
+
+        // 1. Pick up to maxAutoRows (50) newest SKUs from LBP (latest transaction date DESC, volume DESC)
+        val newestSkus = accMap.values
+            .sortedWith(
+                compareByDescending<LbpSkuAcc> { it.latestDateKey }
+                    .thenByDescending { it.latestTxId }
+                    .thenByDescending { it.totalLbpCarton }
+                    .thenBy { it.productName.lowercase(Locale.ROOT) }
+            )
+            .take(maxAutoRows)
+
+        // 2. Sort the selected <=50 newest SKUs ascending by smallest numeric division group
+        val divisionSorted = newestSkus.sortedWith(
+            compareBy<LbpSkuAcc>(
+                { extractDivisionNumber(it.divisi) },
+                { cleanDivision(it.divisi).lowercase(Locale.ROOT) },
+                { -(outletCartonByKey[it.key] ?: 0.0) },
+                { it.productName.lowercase(Locale.ROOT) }
+            )
+        )
+
+        return divisionSorted.map { acc ->
+            val outletQty = outletCartonByKey[acc.key] ?: 0.0
+            val roundedAvg = if (outletQty > 0.0) {
+                val avgWeekly = (outletQty / activeWeeks.toDouble()).coerceAtLeast(0.5)
+                kotlin.math.round(avgWeekly * 10.0) / 10.0
+            } else {
+                0.0
+            }
+            val suggested = if (roundedAvg > 0.0) {
+                computeAutoSuggestedOrder(roundedAvg, currentStock = 0.0)
+            } else {
+                0.0
+            }
+            StockCardItem(
+                pcode = acc.pcode,
+                productName = acc.productName,
+                divisi = cleanDivision(acc.divisi),
+                unit = acc.unit,
+                avgWeeklyQty = roundedAvg,
+                currentStock = 0.0,
+                suggestedOrder = suggested,
+                actualOrder = 0.0,
+                manualSuggestionOverride = false
+            )
+        }
+    }
+
+    private fun resolveTxCartonQty(tx: TransactionEntity): Double {
+        return when {
+            tx.netCarton.isFinite() && abs(tx.netCarton) > 0.0 -> abs(tx.netCarton)
+            tx.qtyCarton.isFinite() && abs(tx.qtyCarton) > 0.0 -> abs(tx.qtyCarton)
+            tx.netQty.isFinite() && abs(tx.netQty) > 0.0 -> abs(tx.netQty)
+            else -> 0.0
+        }
     }
 
     fun summarize(cards: List<StockCardEntity>): StockCardKpiSummary {

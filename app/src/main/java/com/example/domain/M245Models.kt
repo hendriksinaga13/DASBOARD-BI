@@ -347,7 +347,11 @@ data class OutletMonitoringRow(
     val channel: String = "—",
     val lastOrderDate: String = "",
     val invoiceCount: Int = 0,
-    val skuCount: Int = 0
+    val skuCount: Int = 0,
+    val pacingTgtOms: Double = tgtOms,
+    val pacingGapOms: Double = capaiOms - tgtOms,
+    val elapsedHk: Int = 0,
+    val targetHk: Int = 25
 ) {
     val achievementPct: Double
         get() = when {
@@ -356,10 +360,18 @@ data class OutletMonitoringRow(
             else -> 0.0
         }
 
+    val pacingPct: Double
+        get() = when {
+            pacingTgtOms > 0.0 -> (capaiOms / pacingTgtOms) * 100.0
+            capaiOms > 0.0 -> 100.0
+            else -> 0.0
+        }
+
     val healthStatus: OutletHealthStatus
         get() = when {
             isNotYet -> OutletHealthStatus.BELUM_BELI
-            tgtOms > 0.0 && capaiOms < tgtOms -> OutletHealthStatus.DI_BAWAH_TARGET
+            pacingTgtOms > 0.0 && capaiOms < pacingTgtOms -> OutletHealthStatus.DI_BAWAH_TARGET
+            pacingTgtOms <= 0.0 && tgtOms > 0.0 && capaiOms < tgtOms -> OutletHealthStatus.DI_BAWAH_TARGET
             else -> OutletHealthStatus.TERCAPAI
         }
 }
@@ -474,6 +486,50 @@ data class SettingsHubUiState(
             editingProgramRule != null
 }
 
+data class DatabaseStorageHealth(
+    val dbFileBytes: Long = 0L,
+    val walFileBytes: Long = 0L,
+    val freelistBytes: Long = 0L,
+    val exportCacheBytes: Long = 0L,
+    val journalMode: String = "WAL",
+    val transactionCount: Int = 0,
+    val outletCount: Int = 0,
+    val heapUsedMb: Int = 0,
+    val heapMaxMb: Int = 0,
+    val monthlyRollupCount: Int = 0,
+    val weeklyRollupCount: Int = 0,
+    val skuRecencyCount: Int = 0,
+    val archivedPeriodCount: Int = 0,
+    val hotPeriodCount: Int = 0,
+    val archivablePeriodCount: Int = 0,
+    val archivableRowCount: Int = 0,
+    val archivablePeriodsLabel: String = ""
+) {
+    val totalDbBytes: Long get() = dbFileBytes + walFileBytes
+    val reclaimableBytes: Long get() = freelistBytes + exportCacheBytes
+    val totalRollupRows: Int get() = monthlyRollupCount + weeklyRollupCount + skuRecencyCount
+    val hasArchivableOldMonths: Boolean get() = archivablePeriodCount > 0 && archivableRowCount > 0
+}
+
+data class DatabaseOptimizeResult(
+    val beforeBytes: Long,
+    val afterBytes: Long,
+    val reclaimedBytes: Long,
+    val clearedExportFiles: Int,
+    val durationMs: Long,
+    val health: DatabaseStorageHealth
+)
+
+data class DatabaseArchiveResult(
+    val archivedPeriods: List<String>,
+    val prunedRowCount: Int,
+    val beforeBytes: Long,
+    val afterBytes: Long,
+    val reclaimedBytes: Long,
+    val durationMs: Long,
+    val health: DatabaseStorageHealth
+)
+
 data class DashboardUiState(
     val activeTab: AppTab = AppTab.OVERVIEW,
     val homeSubTab: HomeSubTab = HomeSubTab.EXECUTIVE,
@@ -487,6 +543,11 @@ data class DashboardUiState(
     val computingTabs: Set<AppTab> = emptySet(),
     val isInsightsComputing: Boolean = false,
     val isImporting: Boolean = false,
+    val importProgressText: String = "",
+    val isOptimizingDb: Boolean = false,
+    val isArchivingOldMonths: Boolean = false,
+    val isRebuildingRollups: Boolean = false,
+    val dbStorageHealth: DatabaseStorageHealth = DatabaseStorageHealth(),
     val isComputing: Boolean = false,
     val isInspectingDb: Boolean = false,
     val isExportingDb: Boolean = false,

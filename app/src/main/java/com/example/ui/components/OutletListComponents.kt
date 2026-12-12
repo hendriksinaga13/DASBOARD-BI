@@ -249,6 +249,9 @@ fun OutletSummaryCard(
             ) {
                 MetricTag("5W ${M245Formatters.compactRp(row.avg5wOms, false)}")
                 MetricTag("LM ${M245Formatters.compactRp(row.avgLmOms, false)}")
+                if (row.elapsedHk in 1 until row.targetHk && row.pacingTgtOms > 0.0) {
+                    MetricTag("MTD ${M245Formatters.compactRp(row.pacingTgtOms, false)}")
+                }
                 MetricTag("${M245Formatters.fmtDec1(row.capaiCtn)} Ktn", accentPurple = true)
                 Spacer(modifier = Modifier.weight(1f))
                 if (row.lastOrderDate.isNotBlank()) {

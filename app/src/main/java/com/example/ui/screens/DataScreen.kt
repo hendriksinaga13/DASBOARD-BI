@@ -16,7 +16,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Backup
+import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Dataset
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -24,6 +26,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.OfflinePin
 import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -78,12 +81,16 @@ fun DataScreen(
     onLoadDemoData: () -> Unit,
     onDeleteFile: (String) -> Unit,
     onExportFilteredCsv: () -> Unit,
+    onOptimizeDatabase: () -> Unit = {},
+    onRebuildRollups: () -> Unit = {},
+    onArchiveOldMonths: () -> Unit = {},
     onResetDatabase: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val bi = LocalBiColors.current
     val computed = uiState.computed
     var confirmReset by remember { mutableStateOf(false) }
+    var confirmArchive by remember { mutableStateOf(false) }
     var showProductManager by remember { mutableStateOf(false) }
 
     LazyColumn(
@@ -156,7 +163,9 @@ fun DataScreen(
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
-                        text = "Sedang memproses dan memvalidasi baris ke database lokal…",
+                        text = uiState.importProgressText.ifBlank {
+                            "Sedang memproses dan memvalidasi baris ke database lokal…"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary
                     )
@@ -384,13 +393,323 @@ fun DataScreen(
         }
 
         item(key = "export_and_maintenance") {
+            val health = uiState.dbStorageHealth
+            val isBusyMaintenance = uiState.isOptimizingDb ||
+                uiState.isArchivingOldMonths ||
+                uiState.isRebuildingRollups ||
+                uiState.isImporting ||
+                uiState.isInspectingDb ||
+                uiState.isExportingDb
             BiSectionCard(
                 title = "Ekspor & Pemeliharaan Database",
-                subtitle = "Bagikan data transaksi terfilter ke Excel/WhatsApp atau bersihkan penyimpanan"
+                subtitle = "Tabel rekap cepat SQLite (Rollup), arsip > 4 bulan & kompresi VACUUM"
             ) {
+                // Storage & Engine Health Summary
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(0.75.dp, bi.borderSubtle),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Mesin: SQLite ${health.journalMode} · Streaming + Rollup",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = "RAM ${health.heapUsedMb}/${health.heapMaxMb} MB",
+                                fontFamily = JetBrainsMono,
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Ukuran DB + WAL: ${formatStorageBytes(health.totalDbBytes)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Bisa dihemat: ${formatStorageBytes(health.reclaimableBytes)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (health.reclaimableBytes > 1024L * 1024L) bi.warning else bi.positive
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // Stage 2: Rollup Tables & 4-Month Retention Summary
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(
+                        0.75.dp,
+                        if (health.hasArchivableOldMonths) bi.warning.copy(alpha = 0.5f) else bi.borderSubtle
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Tabel Rekap Cepat (Rollup SQLite)",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Surface(
+                                color = if (health.archivedPeriodCount > 0) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    bi.positiveContainer
+                                },
+                                shape = RoundedCornerShape(6.dp)
+                            ) {
+                                Text(
+                                    text = if (health.archivedPeriodCount > 0) {
+                                        "Arsip ${health.archivedPeriodCount} bln"
+                                    } else {
+                                        "3 Tabel Aktif"
+                                    },
+                                    fontFamily = JetBrainsMono,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (health.archivedPeriodCount > 0) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        bi.positive
+                                    },
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            RollupMetricPill(
+                                label = "Bulanan",
+                                value = M245Formatters.fmtInt(health.monthlyRollupCount),
+                                modifier = Modifier.weight(1f)
+                            )
+                            RollupMetricPill(
+                                label = "Mingguan 13W",
+                                value = M245Formatters.fmtInt(health.weeklyRollupCount),
+                                modifier = Modifier.weight(1f)
+                            )
+                            RollupMetricPill(
+                                label = "Katalog SKU",
+                                value = M245Formatters.fmtInt(health.skuRecencyCount),
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
+                        HorizontalDivider(color = bi.borderSubtle.copy(alpha = 0.7f))
+
+                        if (health.hasArchivableOldMonths) {
+                            Text(
+                                text = "Retensi 4 bln panas: ${health.hotPeriodCount} bln aktif · ${health.archivablePeriodCount} bln lama (${M245Formatters.fmtInt(health.archivableRowCount)} baris) siap diarsipkan",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = bi.warning
+                            )
+                            if (health.archivablePeriodsLabel.isNotBlank()) {
+                                Text(
+                                    text = "Periode lama (> 4 bln): ${health.archivablePeriodsLabel}",
+                                    fontFamily = JetBrainsMono,
+                                    fontSize = 10.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        } else {
+                            Text(
+                                text = buildString {
+                                    append("Retensi 4 bln optimal · ${health.hotPeriodCount} periode aktif detail penuh")
+                                    if (health.archivedPeriodCount > 0) {
+                                        append(" · ${health.archivedPeriodCount} periode lama sudah terarsip")
+                                    }
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = bi.positive
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                if (uiState.isArchivingOldMonths || uiState.isRebuildingRollups || uiState.isOptimizingDb) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = when {
+                            uiState.isArchivingOldMonths ->
+                                "Meringkas periode > 4 bulan ke arsip permanen & menjalankan VACUUM…"
+                            uiState.isRebuildingRollups ->
+                                "Menyusun ulang 3 tabel rekap cepat langsung di SQLite…"
+                            else ->
+                                "Menjalankan WAL checkpoint, VACUUM & pembersihan cache…"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
+
+                // 2-step Manual Archive > 4 Months Control
+                if (!confirmArchive) {
+                    Button(
+                        onClick = { confirmArchive = true },
+                        enabled = !isBusyMaintenance && health.hasArchivableOldMonths,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (health.hasArchivableOldMonths) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant
+                            }
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("data_archive_old_months_button")
+                    ) {
+                        Icon(Icons.Default.Archive, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = when {
+                                uiState.isArchivingOldMonths -> "Mengarsipkan Bulan Lama…"
+                                health.hasArchivableOldMonths ->
+                                    "Arsipkan ${health.archivablePeriodCount} Bulan Lama (> 4 Bln)"
+                                else -> "Arsipkan Bulan Lama (> 4 Bulan)"
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                } else {
+                    Surface(
+                        color = bi.warningContainer.copy(alpha = 0.6f),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, bi.warning.copy(alpha = 0.65f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Konfirmasi Arsip Bulan Lama",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = bi.warning
+                            )
+                            Text(
+                                text = "Ringkas ${health.archivablePeriodCount} periode lama (${M245Formatters.fmtInt(health.archivableRowCount)} baris faktur) ke rekap bulanan permanen, hapus detail mentahnya & kompres DB (VACUUM)? 4 bulan terbaru tetap utuh.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = { confirmArchive = false },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                ) {
+                                    Text("Batal")
+                                }
+                                Button(
+                                    onClick = {
+                                        confirmArchive = false
+                                        onArchiveOldMonths()
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                                    modifier = Modifier
+                                        .weight(1.4f)
+                                        .height(48.dp)
+                                        .testTag("data_confirm_archive_old_months_button")
+                                ) {
+                                    Text("Ya, Arsipkan")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                OutlinedButton(
+                    onClick = onRebuildRollups,
+                    enabled = !isBusyMaintenance && health.transactionCount > 0,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("data_rebuild_rollups_button")
+                ) {
+                    Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        if (uiState.isRebuildingRollups) "Menyusun Tabel Rekap…"
+                        else "Segarkan Tabel Rekap (Rollup)"
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Button(
+                    onClick = onOptimizeDatabase,
+                    enabled = !isBusyMaintenance,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("data_optimize_db_button")
+                ) {
+                    Icon(Icons.Default.CleaningServices, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        if (uiState.isOptimizingDb) "Mengoptimalkan Database…"
+                        else "Optimalkan & Kompres Database (VACUUM)"
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
                 OutlinedButton(
                     onClick = onExportFilteredCsv,
-                    enabled = computed.filteredRowCount > 0,
+                    enabled = computed.filteredRowCount > 0 && !isBusyMaintenance,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp)
@@ -406,7 +725,7 @@ fun DataScreen(
                 if (!confirmReset) {
                     OutlinedButton(
                         onClick = { confirmReset = true },
-                        enabled = uiState.files.isNotEmpty() || computed.totalRowCount > 0,
+                        enabled = (uiState.files.isNotEmpty() || computed.totalRowCount > 0) && !isBusyMaintenance,
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = bi.negative),
                         border = BorderStroke(1.dp, bi.negative.copy(alpha = 0.7f)),
                         modifier = Modifier
@@ -616,3 +935,45 @@ private fun UploadedFileRow(
         }
     }
 }
+
+@Composable
+private fun RollupMetricPill(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier
+) {
+    val bi = LocalBiColors.current
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(9.dp),
+        border = BorderStroke(0.75.dp, bi.borderSubtle),
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 7.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = value,
+                fontFamily = JetBrainsMono,
+                fontWeight = FontWeight.Bold,
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+private fun formatStorageBytes(bytes: Long): String = M245Formatters.fmtBytes(bytes.coerceAtLeast(0L))
+

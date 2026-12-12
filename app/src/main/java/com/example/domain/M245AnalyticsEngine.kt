@@ -258,13 +258,14 @@ object M245AnalyticsEngine {
             filteredRows = outletScopedRows,
             globalFilter = filterState,
             localFilter = outletLocal,
-            fakturOnly = true,
+            fakturOnly = false,
             keyExtractor = { it.outletNo.trim().ifEmpty { it.outlet.trim() } }
         )
         val (outAktif, outBelum, outSemua) = computeOutletMonitoring(
             allRows = allRows,
             filteredRows = outletScopedRows,
             notYetOutlets = outletNotYet,
+            outletBenchmark = outletBenchmark,
             outletAggregates = outletAggMap,
             workingDaysHk = workingDaysHk
         )
@@ -655,13 +656,14 @@ object M245AnalyticsEngine {
             filteredRows = outletScopedRows,
             globalFilter = filterState,
             localFilter = outletLocal,
-            fakturOnly = true,
+            fakturOnly = false,
             keyExtractor = { it.outletNo.trim().ifEmpty { it.outlet.trim() } }
         )
         val (outAktif, outBelum, outSemua) = computeOutletMonitoring(
             allRows = allRows,
             filteredRows = outletScopedRows,
             notYetOutlets = outletNotYet,
+            outletBenchmark = outletBenchmark,
             outletAggregates = outletAggMap,
             workingDaysHk = workingDaysHk
         )
@@ -1159,19 +1161,67 @@ object M245AnalyticsEngine {
         }.sortedByDescending { it.omset }
     }
 
+    private fun weightedWeeklyBaseline(
+        avg5w: Double,
+        has5w: Boolean,
+        avg13w: Double,
+        has13w: Boolean,
+        avgLm: Double,
+        hasLm: Boolean
+    ): Double {
+        var weightSum = 0.0
+        var weightedVal = 0.0
+        if (has5w) {
+            weightSum += 0.50
+            weightedVal += 0.50 * avg5w
+        }
+        if (has13w) {
+            weightSum += 0.30
+            weightedVal += 0.30 * avg13w
+        }
+        if (hasLm) {
+            weightSum += 0.20
+            weightedVal += 0.20 * avgLm
+        }
+        if (weightSum <= 0.0) return 0.0
+        return max(0.0, weightedVal / weightSum)
+    }
+
     private fun computeOutletMonitoring(
         allRows: List<TransactionEntity>,
         filteredRows: List<TransactionEntity>,
         notYetOutlets: List<OutletMasterEntity>,
+        outletBenchmark: AggregateBenchmarkSummary,
         outletAggregates: Map<String, EntityAggregateMetrics>,
         workingDaysHk: Int
     ): Triple<List<OutletMonitoringRow>, List<OutletMonitoringRow>, List<OutletMonitoringRow>> {
-        val filteredTx = filteredRows.filter { it.tt == "F" }
-        if (filteredTx.isEmpty() && notYetOutlets.isEmpty()) {
+        if (filteredRows.isEmpty() && notYetOutlets.isEmpty()) {
             return Triple(emptyList(), emptyList(), emptyList())
         }
 
-        val totalMinggu = max(1, (workingDaysHk / 6.0).roundToInt())
+        val effectiveHk = max(1, workingDaysHk)
+        val exactWeeks = effectiveHk / 6.0
+
+        val distinctPeriods = HashSet<String>()
+        val distinctFakturDays = HashSet<String>()
+        for (r in filteredRows) {
+            if (r.periode.isNotBlank()) distinctPeriods.add(r.periode.trim())
+            if (r.tt == "F" && r.day.isNotBlank()) distinctFakturDays.add(r.day.trim())
+        }
+        val elapsedHk = when {
+            distinctFakturDays.isEmpty() -> 0
+            distinctPeriods.size <= 1 -> distinctFakturDays.size.coerceIn(1, effectiveHk)
+            else -> effectiveHk
+        }
+        val pacingRatio = if (distinctPeriods.size <= 1 && elapsedHk > 0) {
+            elapsedHk.toDouble() / effectiveHk.toDouble()
+        } else {
+            1.0
+        }
+
+        val has5w = outletBenchmark.availableW5Count > 0
+        val has13w = outletBenchmark.availableW13Count > 0
+        val hasLm = outletBenchmark.lmWeeks > 0
 
         val lastOrderByKey = HashMap<String, String>()
         for (r in allRows) {
@@ -1203,7 +1253,7 @@ object M245AnalyticsEngine {
         val outMap = LinkedHashMap<String, OutHist>()
         val notYetKeys = HashSet<String>()
 
-        for (r in filteredTx) {
+        for (r in filteredRows) {
             val key = r.outletNo.trim().ifEmpty { r.outlet.trim() }
             if (key.isEmpty()) continue
             val h = outMap.getOrPut(key) {
@@ -1218,12 +1268,17 @@ object M245AnalyticsEngine {
                     channel = r.channel.ifBlank { "—" }
                 )
             }
-            h.capOms += r.amount
-            val ctn = if (r.netCarton.isFinite()) r.netCarton else r.qtyCarton
-            if (ctn.isFinite()) h.capCtn += ctn
-            if (r.invoice.isNotBlank()) h.invoices.add(r.invoice.trim())
-            val skuKey = r.pcode.ifBlank { r.product }.trim()
-            if (skuKey.isNotEmpty()) h.skus.add(skuKey)
+            // Net Sales (Faktur - Return) for fair anti-loading evaluation
+            h.capOms += rowOmset(r)
+            val rawCtn = if (r.netCarton.isFinite()) r.netCarton else r.qtyCarton
+            if (rawCtn.isFinite()) {
+                h.capCtn += if (r.tt == "F") rawCtn else -rawCtn
+            }
+            if (r.tt == "F") {
+                if (r.invoice.isNotBlank()) h.invoices.add(r.invoice.trim())
+                val skuKey = r.pcode.ifBlank { r.product }.trim()
+                if (skuKey.isNotEmpty()) h.skus.add(skuKey)
+            }
         }
 
         for (o in notYetOutlets) {
@@ -1253,11 +1308,20 @@ object M245AnalyticsEngine {
             val avg13wCtn = agg.avg13wCarton
             val avgLmCtn = agg.avgLmCarton
 
-            val tgtWeeklyOms = maxOf(avg5wOms, avg13wOms, avgLmOms)
-            val tgtWeeklyCtn = maxOf(avg5wCtn, avg13wCtn, avgLmCtn)
+            val tgtWeeklyOms = weightedWeeklyBaseline(
+                avg5w = avg5wOms, has5w = has5w,
+                avg13w = avg13wOms, has13w = has13w,
+                avgLm = avgLmOms, hasLm = hasLm
+            )
+            val tgtWeeklyCtn = weightedWeeklyBaseline(
+                avg5w = avg5wCtn, has5w = has5w,
+                avg13w = avg13wCtn, has13w = has13w,
+                avgLm = avgLmCtn, hasLm = hasLm
+            )
 
-            val tgtMonthlyOms = tgtWeeklyOms * totalMinggu.toDouble()
-            val tgtMonthlyCtn = tgtWeeklyCtn * totalMinggu.toDouble()
+            val tgtMonthlyOms = tgtWeeklyOms * exactWeeks
+            val tgtMonthlyCtn = tgtWeeklyCtn * exactWeeks
+            val pacingTgtOms = tgtMonthlyOms * pacingRatio
 
             OutletMonitoringRow(
                 key = key,
@@ -1284,7 +1348,11 @@ object M245AnalyticsEngine {
                 channel = h.channel,
                 lastOrderDate = lastOrderByKey[key].orEmpty(),
                 invoiceCount = h.invoices.size,
-                skuCount = h.skus.size
+                skuCount = h.skus.size,
+                pacingTgtOms = pacingTgtOms,
+                pacingGapOms = h.capOms - pacingTgtOms,
+                elapsedHk = elapsedHk,
+                targetHk = effectiveHk
             )
         }.sortedWith(compareByDescending<OutletMonitoringRow> { it.capaiOms }.thenByDescending { it.tgtOms })
 

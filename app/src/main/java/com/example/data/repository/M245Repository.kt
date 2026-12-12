@@ -18,12 +18,16 @@ import com.example.data.local.DbTransferLogEntity
 import com.example.data.local.FilterPresetEntity
 import com.example.data.local.InsightActionEntity
 import com.example.data.local.M245Dao
+import com.example.data.local.M245Database
+import com.example.data.local.M245RollupEngine
 import com.example.data.local.OutletFollowUpEntity
 import com.example.data.local.OutletMasterEntity
 import com.example.data.local.ProductMasterEntity
 import com.example.data.local.RayonAliasEntity
+import com.example.data.local.RollupBuildStats
 import com.example.data.local.SalesmanReportLogEntity
 import com.example.data.local.SettingConfigEntity
+import com.example.data.local.SkuRecencySummaryEntity
 import com.example.data.local.StockCardEntity
 import com.example.data.local.TransactionEntity
 import com.example.data.local.UploadedFileEntity
@@ -34,6 +38,9 @@ import com.example.data.parser.M245ProductParser
 import com.example.data.parser.ParseError
 import com.example.data.parser.ParsedFilePayload
 import com.example.domain.AppThemeMode
+import com.example.domain.DatabaseArchiveResult
+import com.example.domain.DatabaseOptimizeResult
+import com.example.domain.DatabaseStorageHealth
 import com.example.domain.DbImportCategory
 import com.example.domain.DbImportInspection
 import com.example.domain.DbImportMode
@@ -76,6 +83,7 @@ class M245Repository(
     val dailyActivityCategoriesFlow: Flow<List<DailyActivityCategoryEntity>> = dao.observeDailyActivityCategories()
     val productMasterFlow: Flow<List<ProductMasterEntity>> = dao.observeProductMaster()
     val stockCardsFlow: Flow<List<StockCardEntity>> = dao.observeStockCards()
+    val topRecentSkusFlow: Flow<List<SkuRecencySummaryEntity>> = dao.observeTopRecentSkus(50)
 
     val sharedDatasetFlow: kotlinx.coroutines.flow.StateFlow<SharedDatasetSnapshot>
         get() {
@@ -83,17 +91,80 @@ class M245Repository(
             return M245SharedDatasetCache.snapshot
         }
 
-    suspend fun importDocumentUri(uri: Uri): ImportSummary = withContext(Dispatchers.IO) {
+    suspend fun importDocumentUri(
+        uri: Uri,
+        onProgress: (String) -> Unit = {}
+    ): ImportSummary = withContext(Dispatchers.IO) {
         val (displayName, sizeBytes) = queryFileMeta(uri)
-        val text = appContext.contentResolver.openInputStream(uri)?.use { stream ->
-            BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).readText()
-        } ?: throw IllegalArgumentException("Gagal membuka file $displayName")
 
-        persistParsedText(
-            fileName = displayName,
-            text = text,
-            sizeBytes = if (sizeBytes > 0L) sizeBytes else text.toByteArray(Charsets.UTF_8).size.toLong()
-        )
+        // Legacy JSON .db snapshot files use JSON parser path
+        if (displayName.lowercase(Locale.ROOT).endsWith(".db")) {
+            onProgress("Membaca snapshot $displayName…")
+            val text = appContext.contentResolver.openInputStream(uri)?.use { stream ->
+                BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).readText()
+            } ?: throw IllegalArgumentException("Gagal membuka file $displayName")
+            return@withContext persistParsedText(
+                fileName = displayName,
+                text = text,
+                sizeBytes = if (sizeBytes > 0L) sizeBytes else text.toByteArray(Charsets.UTF_8).size.toLong()
+            )
+        }
+
+        // High-throughput memory-bounded streaming import for CSV/TSV/TXT LBP & DMP (supports 100MB - 500MB+)
+        onProgress("Menganalisis header $displayName…")
+        var didModifyDb = false
+        try {
+            val streamResult = M245Parser.streamParseCsvFile(
+                fileName = displayName,
+                openStream = { appContext.contentResolver.openInputStream(uri) },
+                batchSize = 1_500,
+                onPrepareFileType = { fileType ->
+                    didModifyDb = true
+                    if (fileType == "DMP") {
+                        dao.deleteOutletsByFile(displayName)
+                    } else {
+                        dao.deleteTransactionsByFile(displayName)
+                    }
+                },
+                onLbpBatch = { batch ->
+                    dao.insertTransactions(batch)
+                },
+                onDmpBatch = { batch ->
+                    dao.upsertMasterOutlets(batch)
+                },
+                onProgress = { count ->
+                    onProgress("Streaming $displayName · %,d baris tersimpan…".format(Locale("id", "ID"), count))
+                }
+            )
+
+            val now = System.currentTimeMillis()
+            val meta = UploadedFileEntity(
+                fileName = displayName,
+                fileType = streamResult.fileType,
+                sizeBytes = sizeBytes,
+                rowCount = streamResult.rowCount,
+                errorCount = streamResult.totalErrorCount,
+                monthsCsv = streamResult.months.joinToString(","),
+                uploadedAt = now
+            )
+            dao.upsertFile(meta)
+            if (!streamResult.fileType.equals("DMP", ignoreCase = true)) {
+                onProgress("Menyusun tabel rekap cepat SQLite (Rollup)…")
+                runCatching { rebuildRollupTables() }
+            }
+            runLightweightDbOptimize()
+            ImportSummary(
+                fileName = displayName,
+                fileType = streamResult.fileType,
+                rowCount = streamResult.rowCount,
+                errors = streamResult.errors
+            )
+        } catch (t: Throwable) {
+            if (didModifyDb) {
+                runCatching { dao.removeFileCompletely(displayName) }
+            }
+            throw t
+        }
     }
 
     suspend fun loadDemoDataset(): List<ImportSummary> = withContext(Dispatchers.IO) {
@@ -133,6 +204,7 @@ class M245Repository(
                     uploadedAt = now
                 )
                 dao.replaceLbpFile(meta, payload.rows)
+                runCatching { rebuildRollupTables() }
                 ImportSummary(fileName, "LBP", payload.rows.size, payload.errors)
             }
 
@@ -177,6 +249,7 @@ class M245Repository(
                     uploadedAt = now + 1
                 )
                 dao.replaceLbpFile(lbpMeta, payload.rows)
+                runCatching { rebuildRollupTables() }
                 ImportSummary(fileName, "LBP+DMP", payload.rows.size + payload.outlets.size, payload.errors)
             }
         }
@@ -184,10 +257,200 @@ class M245Repository(
 
     suspend fun removeFile(fileName: String) = withContext(Dispatchers.IO) {
         dao.removeFileCompletely(fileName)
+        runCatching { rebuildRollupTables() }
+        runLightweightDbOptimize()
     }
 
     suspend fun clearAll() = withContext(Dispatchers.IO) {
         dao.clearAllData()
+        runCatching {
+            val db = M245Database.getInstance(appContext).openHelper.writableDatabase
+            db.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() }
+            db.execSQL("VACUUM")
+            db.query("PRAGMA optimize").use { it.moveToFirst() }
+        }
+    }
+
+    suspend fun inspectDatabaseStorageHealth(): DatabaseStorageHealth = withContext(Dispatchers.IO) {
+        val dbFile = appContext.getDatabasePath("m245_sales_intel.db")
+        val walFile = File("${dbFile.path}-wal")
+        val dbBytes = if (dbFile.exists()) dbFile.length() else 0L
+        val walBytes = if (walFile.exists()) walFile.length() else 0L
+
+        var freelistBytes = 0L
+        var journalMode = "WAL"
+        runCatching {
+            val db = M245Database.getInstance(appContext).openHelper.readableDatabase
+            val pageSize = db.query("PRAGMA page_size").use { c ->
+                if (c.moveToFirst()) c.getLong(0) else 4096L
+            }
+            val freelistCount = db.query("PRAGMA freelist_count").use { c ->
+                if (c.moveToFirst()) c.getLong(0) else 0L
+            }
+            freelistBytes = (pageSize * freelistCount).coerceAtLeast(0L)
+            journalMode = db.query("PRAGMA journal_mode").use { c ->
+                if (c.moveToFirst()) c.getString(0).orEmpty().uppercase(Locale.ROOT) else "WAL"
+            }.ifBlank { "WAL" }
+        }
+
+        val exportDir = File(appContext.cacheDir, "exports")
+        val exportCacheBytes = if (exportDir.exists()) {
+            exportDir.listFiles()?.sumOf { if (it.isFile) it.length() else 0L } ?: 0L
+        } else {
+            0L
+        }
+
+        val txCount = runCatching { dao.getTransactionCountOnce() }.getOrDefault(0)
+        val outletCount = runCatching { dao.getMasterOutletCountOnce() }.getOrDefault(0)
+        val monthlyRollupCount = runCatching { dao.getMonthlyRollupCountOnce() }.getOrDefault(0)
+        val weeklyRollupCount = runCatching { dao.getWeeklyRollupCountOnce() }.getOrDefault(0)
+        val skuRecencyCount = runCatching { dao.getSkuRecencyCountOnce() }.getOrDefault(0)
+        val archivedPeriodCount = runCatching { dao.getArchivedPeriodCountOnce() }.getOrDefault(0)
+        val retention = runCatching {
+            M245RollupEngine.inspectRetention(dao, M245RollupEngine.DEFAULT_KEEP_HOT_MONTHS)
+        }.getOrNull()
+
+        val rt = Runtime.getRuntime()
+        val usedMb = ((rt.totalMemory() - rt.freeMemory()) / (1024L * 1024L)).toInt().coerceAtLeast(1)
+        val maxMb = (rt.maxMemory() / (1024L * 1024L)).toInt().coerceAtLeast(usedMb)
+
+        val archivableLabel = retention?.archivablePeriods.orEmpty().let { list ->
+            when {
+                list.isEmpty() -> ""
+                list.size <= 3 -> list.joinToString(", ")
+                else -> "${list.first()} s/d ${list.last()} (${list.size} bln)"
+            }
+        }
+
+        DatabaseStorageHealth(
+            dbFileBytes = dbBytes,
+            walFileBytes = walBytes,
+            freelistBytes = freelistBytes,
+            exportCacheBytes = exportCacheBytes,
+            journalMode = journalMode,
+            transactionCount = txCount,
+            outletCount = outletCount,
+            heapUsedMb = usedMb,
+            heapMaxMb = maxMb,
+            monthlyRollupCount = monthlyRollupCount,
+            weeklyRollupCount = weeklyRollupCount,
+            skuRecencyCount = skuRecencyCount,
+            archivedPeriodCount = archivedPeriodCount,
+            hotPeriodCount = retention?.hotPeriods?.size ?: 0,
+            archivablePeriodCount = retention?.archivablePeriods?.size ?: 0,
+            archivableRowCount = retention?.archivableRowCount ?: 0,
+            archivablePeriodsLabel = archivableLabel
+        )
+    }
+
+    suspend fun rebuildRollupTables(): RollupBuildStats = withContext(Dispatchers.IO) {
+        val database = M245Database.getInstance(appContext)
+        M245RollupEngine.rebuildAllRollups(database, dao)
+    }
+
+    suspend fun ensureRollupsBackfilledIfNeeded(): Boolean = withContext(Dispatchers.IO) {
+        val txCount = runCatching { dao.getTransactionCountOnce() }.getOrDefault(0)
+        if (txCount <= 0) return@withContext false
+        val monthly = runCatching { dao.getMonthlyRollupCountOnce() }.getOrDefault(0)
+        val weekly = runCatching { dao.getWeeklyRollupCountOnce() }.getOrDefault(0)
+        val skus = runCatching { dao.getSkuRecencyCountOnce() }.getOrDefault(0)
+        if (monthly == 0 || weekly == 0 || skus == 0) {
+            rebuildRollupTables()
+            true
+        } else {
+            false
+        }
+    }
+
+    /**
+     * Archives transactions older than the newest [keepHotMonths] (default 4) periods into
+     * permanent monthly rollups (isArchived = 1), deletes old raw transaction rows, refreshes
+     * hot rollups, and runs WAL checkpoint + VACUUM to immediately reclaim disk space.
+     */
+    suspend fun archiveOldPeriods(
+        keepHotMonths: Int = M245RollupEngine.DEFAULT_KEEP_HOT_MONTHS
+    ): DatabaseArchiveResult = withContext(Dispatchers.IO) {
+        val started = System.currentTimeMillis()
+        val before = inspectDatabaseStorageHealth()
+        val beforeTotal = before.totalDbBytes
+
+        val database = M245Database.getInstance(appContext)
+        val exec = M245RollupEngine.archiveOldPeriods(
+            database = database,
+            dao = dao,
+            keepHotMonths = keepHotMonths
+        )
+
+        if (exec.prunedRowCount > 0) {
+            val db = database.openHelper.writableDatabase
+            runCatching { db.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() } }
+            db.execSQL("VACUUM")
+            runCatching { db.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() } }
+            runCatching { db.query("PRAGMA optimize").use { it.moveToFirst() } }
+        }
+
+        val after = inspectDatabaseStorageHealth()
+        val afterTotal = after.totalDbBytes
+        val reclaimed = (beforeTotal - afterTotal).coerceAtLeast(0L)
+        val durationMs = (System.currentTimeMillis() - started).coerceAtLeast(1L)
+
+        DatabaseArchiveResult(
+            archivedPeriods = exec.archivedPeriods,
+            prunedRowCount = exec.prunedRowCount,
+            beforeBytes = beforeTotal,
+            afterBytes = afterTotal,
+            reclaimedBytes = reclaimed,
+            durationMs = durationMs,
+            health = after
+        )
+    }
+
+    /**
+     * Reclaims disk space and refreshes SQLite query stats:
+     * clears temporary share exports, truncates WAL, runs VACUUM, and executes PRAGMA optimize.
+     */
+    suspend fun optimizeDatabase(): DatabaseOptimizeResult = withContext(Dispatchers.IO) {
+        val started = System.currentTimeMillis()
+        val before = inspectDatabaseStorageHealth()
+        val beforeTotal = before.totalDbBytes + before.exportCacheBytes
+
+        var clearedFiles = 0
+        val exportDir = File(appContext.cacheDir, "exports")
+        if (exportDir.exists()) {
+            exportDir.listFiles()?.forEach { f ->
+                if (f.isFile && runCatching { f.delete() }.getOrDefault(false)) {
+                    clearedFiles++
+                }
+            }
+        }
+
+        val db = M245Database.getInstance(appContext).openHelper.writableDatabase
+        runCatching { db.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() } }
+        db.execSQL("VACUUM")
+        runCatching { db.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() } }
+        runCatching { db.query("PRAGMA optimize").use { it.moveToFirst() } }
+
+        val after = inspectDatabaseStorageHealth()
+        val afterTotal = after.totalDbBytes + after.exportCacheBytes
+        val reclaimed = (beforeTotal - afterTotal).coerceAtLeast(0L)
+        val durationMs = (System.currentTimeMillis() - started).coerceAtLeast(1L)
+
+        DatabaseOptimizeResult(
+            beforeBytes = beforeTotal,
+            afterBytes = afterTotal,
+            reclaimedBytes = reclaimed,
+            clearedExportFiles = clearedFiles,
+            durationMs = durationMs,
+            health = after
+        )
+    }
+
+    private fun runLightweightDbOptimize() {
+        runCatching {
+            val db = M245Database.getInstance(appContext).openHelper.writableDatabase
+            db.query("PRAGMA wal_checkpoint(PASSIVE)").use { it.moveToFirst() }
+            db.query("PRAGMA optimize").use { it.moveToFirst() }
+        }
     }
 
     suspend fun saveWorkingDaysHk(hk: Int) = withContext(Dispatchers.IO) {
@@ -310,6 +573,7 @@ class M245Repository(
         parsed.products.chunked(500).forEach { chunk ->
             dao.upsertProductMasters(chunk)
         }
+        runCatching { rebuildRollupTables() }
         ImportSummary(
             fileName = displayName,
             fileType = "PRODUK",
@@ -659,6 +923,9 @@ class M245Repository(
                 productMaster = payload.productMaster,
                 stockCards = payload.stockCards
             )
+            if (includeTx || includeProductMaster) {
+                runCatching { rebuildRollupTables() }
+            }
             log
         } finally {
             cleanupTempImportFile(inspection.tempFilePath)
@@ -939,6 +1206,110 @@ class M245Repository(
         }
     }
 
+    /**
+     * Multi-page 1-tap Automatic Share for collapsed HD Stock Card PNG pages.
+     * Uses ACTION_SEND for 1 page and ACTION_SEND_MULTIPLE + ClipData URI grants for 2+ pages,
+     * copying the full caption to clipboard as backup and targeting WhatsApp when uniquely installed.
+     */
+    suspend fun shareAutoGridPagesToWhatsApp(
+        pngFiles: List<File>,
+        captionText: String,
+        subject: String,
+        chooserTitle: String = appContext.getString(R.string.daily_activity_share_chooser_title)
+    ) {
+        val validFiles = pngFiles.filter { it.exists() && it.length() > 0L }
+        if (validFiles.isEmpty()) {
+            withContext(Dispatchers.Main) {
+                runCatching {
+                    val cm = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    cm?.setPrimaryClip(ClipData.newPlainText("Kartu Stok", captionText))
+                }
+                sharePlainText(subject, captionText)
+            }
+            return
+        }
+        if (validFiles.size == 1) {
+            shareAutoGridToWhatsApp(
+                gridPngFile = validFiles.first(),
+                captionText = captionText,
+                subject = subject,
+                chooserTitle = chooserTitle
+            )
+            return
+        }
+
+        withContext(Dispatchers.Main) {
+            runCatching {
+                val cm = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                cm?.setPrimaryClip(ClipData.newPlainText("Kartu Stok", captionText))
+            }
+
+            val uris = ArrayList<Uri>(validFiles.size)
+            validFiles.forEach { file ->
+                uris.add(
+                    FileProvider.getUriForFile(
+                        appContext,
+                        "${appContext.packageName}.fileprovider",
+                        file
+                    )
+                )
+            }
+
+            val baseIntent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                type = "image/png"
+                putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                putExtra(Intent.EXTRA_SUBJECT, subject)
+                putExtra(Intent.EXTRA_TEXT, captionText)
+                val clip = ClipData.newUri(appContext.contentResolver, subject, uris.first())
+                for (i in 1 until uris.size) {
+                    clip.addItem(ClipData.Item(uris[i]))
+                }
+                clipData = clip
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+
+            val pm = appContext.packageManager
+            val waInstalled = runCatching {
+                val test = Intent(baseIntent).setPackage("com.whatsapp")
+                test.resolveActivity(pm) != null
+            }.getOrDefault(false)
+            val w4bInstalled = runCatching {
+                val test = Intent(baseIntent).setPackage("com.whatsapp.w4b")
+                test.resolveActivity(pm) != null
+            }.getOrDefault(false)
+
+            when {
+                waInstalled && !w4bInstalled -> {
+                    baseIntent.setPackage("com.whatsapp")
+                    runCatching { appContext.startActivity(baseIntent) }.onFailure {
+                        baseIntent.setPackage(null)
+                        val chooser = Intent.createChooser(baseIntent, chooserTitle).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        appContext.startActivity(chooser)
+                    }
+                }
+                w4bInstalled && !waInstalled -> {
+                    baseIntent.setPackage("com.whatsapp.w4b")
+                    runCatching { appContext.startActivity(baseIntent) }.onFailure {
+                        baseIntent.setPackage(null)
+                        val chooser = Intent.createChooser(baseIntent, chooserTitle).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        appContext.startActivity(chooser)
+                    }
+                }
+                else -> {
+                    val chooser = Intent.createChooser(baseIntent, chooserTitle).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    appContext.startActivity(chooser)
+                }
+            }
+        }
+    }
+
     suspend fun shareExportedFile(
         file: File,
         mimeType: String,
@@ -954,6 +1325,49 @@ class M245Repository(
             type = mimeType
             putExtra(Intent.EXTRA_STREAM, uri)
             putExtra(Intent.EXTRA_SUBJECT, subject)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val chooser = Intent.createChooser(shareIntent, chooserTitle).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        appContext.startActivity(chooser)
+    }
+
+    suspend fun shareExportedFiles(
+        files: List<File>,
+        mimeType: String,
+        subject: String,
+        chooserTitle: String = appContext.getString(R.string.share_report_chooser_title)
+    ) = withContext(Dispatchers.Main) {
+        if (files.isEmpty()) return@withContext
+        if (files.size == 1) {
+            shareExportedFile(
+                file = files.first(),
+                mimeType = mimeType,
+                subject = subject,
+                chooserTitle = chooserTitle
+            )
+            return@withContext
+        }
+        val uris = ArrayList<Uri>(files.size)
+        files.forEach { file ->
+            uris.add(
+                FileProvider.getUriForFile(
+                    appContext,
+                    "${appContext.packageName}.fileprovider",
+                    file
+                )
+            )
+        }
+        val shareIntent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+            type = mimeType
+            putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+            putExtra(Intent.EXTRA_SUBJECT, subject)
+            val clip = ClipData.newUri(appContext.contentResolver, subject, uris.first())
+            for (i in 1 until uris.size) {
+                clip.addItem(ClipData.Item(uris[i]))
+            }
+            clipData = clip
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         val chooser = Intent.createChooser(shareIntent, chooserTitle).apply {

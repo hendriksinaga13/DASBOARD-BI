@@ -160,7 +160,7 @@ fun StockCardFormSheet(
                 editingCard != null -> StockCardEngine.parseItems(editingCard.itemsJson)
                 prefill != null && (prefill.outletKey.isNotBlank() || prefill.outletName.isNotBlank()) ->
                     onComputeSuggestedItems(prefill.outletKey, prefill.outletName)
-                else -> emptyList()
+                else -> onComputeSuggestedItems("", "")
             }
         )
     }
@@ -614,21 +614,19 @@ fun StockCardFormSheet(
                     items = items,
                     onItemsChange = { items = it },
                     onAddSkuClick = { showSkuPicker = true },
-                    onAutoFillSuggestedFromHistory = if (outletName.isNotBlank()) {
-                        {
-                            val suggested = onComputeSuggestedItems(outletKey, outletName)
-                            if (suggested.isEmpty()) {
-                                onMessage("Belum ada riwayat transaksi LBP untuk outlet ini")
-                            } else {
-                                val existingKeys = items.map { it.productName.trim().lowercase(Locale.ROOT) }.toSet()
-                                val additions = suggested.filter {
-                                    !existingKeys.contains(it.productName.trim().lowercase(Locale.ROOT))
-                                }
-                                items = items + additions
-                                onMessage("${additions.size} SKU ditambahkan dengan Saran Order otomatis")
+                    onAutoFillSuggestedFromHistory = {
+                        val suggested = onComputeSuggestedItems(outletKey, outletName)
+                        if (suggested.isEmpty()) {
+                            onMessage("Belum ada data SKU LBP yang tersedia")
+                        } else {
+                            val existingKeys = items.map { it.productName.trim().lowercase(Locale.ROOT) }.toSet()
+                            val additions = suggested.filter {
+                                !existingKeys.contains(it.productName.trim().lowercase(Locale.ROOT))
                             }
+                            items = StockCardEngine.sortItemsByDivision(items + additions)
+                            onMessage("${additions.size} SKU terbaru LBP ditambahkan (urut divisi terkecil)")
                         }
-                    } else null
+                    }
                 )
 
                 // Notes
@@ -695,11 +693,12 @@ fun StockCardFormSheet(
                 salesman = picked.salesman.takeIf { it != "—" }.orEmpty()
                 rayon = picked.rayon.takeIf { it != "—" }.orEmpty()
                 kabupaten = picked.kabupaten.takeIf { it != "—" }.orEmpty()
-                if (items.isEmpty()) {
+                val hasAnyEditedQty = items.any { it.currentStock > 0.0 || it.actualOrder > 0.0 || it.manualSuggestionOverride }
+                if (items.isEmpty() || !hasAnyEditedQty) {
                     val autoItems = onComputeSuggestedItems(picked.key, picked.name)
                     if (autoItems.isNotEmpty()) {
                         items = autoItems
-                        onMessage("${autoItems.size} SKU terisi otomatis dari riwayat ${picked.name}")
+                        onMessage("${autoItems.size} SKU terbaru LBP dimuat (urut divisi terkecil) untuk ${picked.name}")
                     }
                 }
                 showOutletPicker = false
@@ -712,15 +711,18 @@ fun StockCardFormSheet(
         StockCardSkuPickerDialog(
             productMaster = productMaster,
             fallbackProductNames = fallbackProductNames,
-            onPick = { pcode, name, unit ->
+            onPick = { pcode, name, divisi, unit ->
                 val dup = items.any { it.productName.equals(name, ignoreCase = true) }
                 if (dup) {
                     onMessage("$name sudah ada di tabel")
                 } else {
-                    items = items + StockCardItem(
-                        pcode = pcode,
-                        productName = name,
-                        unit = unit
+                    items = StockCardEngine.sortItemsByDivision(
+                        items + StockCardItem(
+                            pcode = pcode,
+                            productName = name,
+                            divisi = divisi,
+                            unit = unit
+                        )
                     )
                 }
                 showSkuPicker = false

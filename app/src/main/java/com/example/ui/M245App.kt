@@ -451,11 +451,6 @@ fun M245App(
                                         onLoadDemoData = viewModel::loadDemoData,
                                         onInsightClick = viewModel::openInsightDetail,
                                         onOpenAllInsights = { viewModel.selectTab(AppTab.INSIGHT) },
-                                        onOpenDailyActivity = { viewModel.selectTab(AppTab.DAILY_ACTIVITY) },
-                                        onAddDailyActivity = viewModel::openNewDailyActivityForm,
-                                        onShareDailyActivity = viewModel::openTodayDailyActivityShare,
-                                        onOpenStockCard = { viewModel.selectTab(AppTab.STOCK_CARD) },
-                                        onCreateStockCard = { viewModel.openCreateStockCard() },
                                         modifier = Modifier.weight(1f)
                                     )
                                 }
@@ -488,11 +483,6 @@ fun M245App(
                                         onNavigateTab = viewModel::selectTab,
                                         onInsightClick = viewModel::openInsightDetail,
                                         onOpenAllInsights = { viewModel.selectTab(AppTab.INSIGHT) },
-                                        onOpenDailyActivity = { viewModel.selectTab(AppTab.DAILY_ACTIVITY) },
-                                        onAddDailyActivity = viewModel::openNewDailyActivityForm,
-                                        onShareDailyActivity = viewModel::openTodayDailyActivityShare,
-                                        onOpenStockCard = { viewModel.selectTab(AppTab.STOCK_CARD) },
-                                        onCreateStockCard = { viewModel.openCreateStockCard() },
                                         modifier = Modifier.weight(1f)
                                     )
                                 }
@@ -723,6 +713,9 @@ fun M245App(
                             onLoadDemoData = viewModel::loadDemoData,
                             onDeleteFile = viewModel::deleteFile,
                             onExportFilteredCsv = viewModel::exportFilteredTransactionsCsv,
+                            onOptimizeDatabase = viewModel::optimizeDatabase,
+                            onRebuildRollups = viewModel::rebuildDatabaseRollups,
+                            onArchiveOldMonths = { viewModel.archiveOldPeriods(keepHotMonths = 4) },
                             onResetDatabase = viewModel::resetDatabase
                         )
                     }

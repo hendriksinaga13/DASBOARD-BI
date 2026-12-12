@@ -1,6 +1,5 @@
 package com.example.domain
 
-import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -55,6 +54,13 @@ data class ActivePageExportDocument(
     val pdfColIndices: List<Int> = headers.indices.take(6).toList(),
     val pdfColWeights: List<Float> = emptyList(),
     val extraSheets: List<M245ExcelXlsxWriter.XlsxSheet> = emptyList()
+)
+
+data class ActivePageExportOutput(
+    val files: List<File>,
+    val pageCount: Int,
+    val rowCount: Int,
+    val columnCount: Int
 )
 
 /**
@@ -120,13 +126,48 @@ object ActivePageExportEngine {
         outputDir: File,
         doc: ActivePageExportDocument,
         format: ActivePageExportFormat
-    ): File {
+    ): File = renderToFiles(outputDir, doc, format).files.first()
+
+    fun renderToFiles(
+        outputDir: File,
+        doc: ActivePageExportDocument,
+        format: ActivePageExportFormat
+    ): ActivePageExportOutput {
         val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
-        val fileName = "m245_${doc.fileSlug}_$stamp.${format.extension}"
+        val baseName = "m245_${doc.fileSlug}_$stamp"
+        val fileName = "$baseName.${format.extension}"
         return when (format) {
-            ActivePageExportFormat.EXCEL_XLSX -> renderExcelXlsx(outputDir, fileName, doc)
-            ActivePageExportFormat.PDF -> renderPdf(outputDir, fileName, doc)
-            ActivePageExportFormat.IMAGE_PNG -> renderPng(outputDir, fileName, doc)
+            ActivePageExportFormat.EXCEL_XLSX -> {
+                val file = renderExcelXlsx(outputDir, fileName, doc)
+                ActivePageExportOutput(
+                    files = listOf(file),
+                    pageCount = 1,
+                    rowCount = doc.rows.size,
+                    columnCount = doc.headers.size
+                )
+            }
+            ActivePageExportFormat.PDF -> {
+                val file = renderPdf(outputDir, fileName, doc)
+                ActivePageExportOutput(
+                    files = listOf(file),
+                    pageCount = 1,
+                    rowCount = doc.rows.size,
+                    columnCount = doc.headers.size
+                )
+            }
+            ActivePageExportFormat.IMAGE_PNG -> {
+                val rendered = FullTableImageRenderer.renderPages(
+                    outputDir = outputDir,
+                    baseFileNameWithoutExt = baseName,
+                    doc = doc
+                )
+                ActivePageExportOutput(
+                    files = rendered.files,
+                    pageCount = rendered.pageCount,
+                    rowCount = rendered.totalRows,
+                    columnCount = rendered.totalDataColumns
+                )
+            }
         }
     }
 
@@ -384,17 +425,17 @@ object ActivePageExportEngine {
 
         val kpis = listOf(
             "Jumlah Outlet" to "${M245Formatters.fmtInt(filtered.size)} (${uiState.outletTab.label})",
-            "Capai Omset" to M245Formatters.compactRp(totalCapai),
-            "Target 5W/13W" to M245Formatters.compactRp(totalTgt),
-            "Total Gap" to M245Formatters.compactRp(totalGap),
+            "Capai Neto" to M245Formatters.compactRp(totalCapai),
+            "Target Prorata HK" to M245Formatters.compactRp(totalTgt),
+            "Total Gap Bln" to M245Formatters.compactRp(totalGap),
             "Capai Karton" to "${M245Formatters.fmtDec1(totalCtn)} ktn",
-            "Tercapai / Belum" to "$achieved / $notYet"
+            "On Track / Belum" to "$achieved / $notYet"
         )
 
         val headers = listOf(
             "No Outlet", "Nama Outlet", "Salesman", "Rayon", "Tipe", "Status",
-            "Avg 5W", "Avg 13W", "Avg LM", "Target Omset", "Capai Omset",
-            "Gap Omset", "Capai %", "Capai Ktn", "Order Terakhir", "Follow-Up"
+            "Avg 5W", "Avg 13W", "Avg LM", "Target Bln", "Target MTD", "Capai Neto",
+            "Gap Bln", "Capai %", "Capai Ktn", "Order Terakhir", "Follow-Up"
         )
         val rows = filtered.map { o ->
             val fu = uiState.outletFollowUps[o.key]
@@ -409,6 +450,7 @@ object ActivePageExportEngine {
                 o.avg13wOms.roundToLong(),
                 o.avgLmOms.roundToLong(),
                 o.tgtOms.roundToLong(),
+                o.pacingTgtOms.roundToLong(),
                 o.capaiOms.roundToLong(),
                 o.gapOms.roundToLong(),
                 o.achievementPct,
@@ -421,15 +463,15 @@ object ActivePageExportEngine {
         return ActivePageExportDocument(
             fileSlug = "outlet_${uiState.outletTab.name.lowercase(Locale.ROOT)}",
             title = "Monitoring Outlet — ${uiState.outletTab.label}",
-            subtitle = "Urutan: ${uiState.outletSortBy.label} · Status: ${uiState.outletHealthFilter.label}",
+            subtitle = "Baseline 50/30/20 · Prorata HK · Urutan: ${uiState.outletSortBy.label}",
             sheetName = "Outlet ${uiState.outletTab.label}",
             filterSummary = filterSummary,
             generatedAtLabel = generatedAt,
             kpis = kpis,
             headers = headers,
             rows = rows,
-            decimalColumnIndices = setOf(12, 13),
-            pdfColIndices = listOf(1, 2, 3, 9, 10, 12),
+            decimalColumnIndices = setOf(13, 14),
+            pdfColIndices = listOf(1, 2, 3, 9, 11, 13),
             pdfColWeights = listOf(2.6f, 1.5f, 1.2f, 1.4f, 1.4f, 0.9f)
         )
     }
@@ -1091,199 +1133,6 @@ object ActivePageExportEngine {
             FileOutputStream(outFile).use { fos -> pdf.writeTo(fos) }
         } finally {
             pdf.close()
-        }
-        return outFile
-    }
-
-    // ===================== HD PNG POSTER RENDERER =====================
-
-    private fun renderPng(
-        outputDir: File,
-        fileName: String,
-        doc: ActivePageExportDocument
-    ): File {
-        outputDir.mkdirs()
-        val outFile = File(outputDir, fileName)
-
-        val width = 1080
-        val pad = 40f
-        val innerW = width - pad * 2f
-
-        val colIndices = doc.pdfColIndices.filter { it in doc.headers.indices }.take(5).ifEmpty { doc.headers.indices.take(5).toList() }
-        val rawWeights = if (doc.pdfColWeights.size >= colIndices.size) {
-            doc.pdfColWeights.take(colIndices.size)
-        } else {
-            List(colIndices.size) { 1f }
-        }
-        val totalW = rawWeights.sum().coerceAtLeast(1f)
-        val colWidths = rawWeights.map { (innerW - 24f) * (it / totalW) }
-
-        val maxPngRows = 26
-        val visibleRows = doc.rows.take(maxPngRows)
-        val hasMoreRows = doc.rows.size > maxPngRows
-
-        val bannerH = 152f
-        val kpiRowsCount = ceil(doc.kpis.size / 2.0).toInt()
-        val kpiSectionH = if (doc.kpis.isNotEmpty()) kpiRowsCount * 116f + 22f else 0f
-        val tableHeaderH = 52f
-        val rowH = 44f
-        val tableCardH = if (visibleRows.isEmpty()) 110f else (tableHeaderH + visibleRows.size * rowH + (if (hasMoreRows) 48f else 22f))
-        val totalHeight = (pad + bannerH + 24f + kpiSectionH + tableCardH + 74f).toInt().coerceIn(780, 3200)
-
-        val bitmap = Bitmap.createBitmap(width, totalHeight, Bitmap.Config.ARGB_8888)
-        try {
-            val canvas = Canvas(bitmap)
-            canvas.drawColor(COLOR_BG_LIGHT)
-
-            val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-            val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                style = Paint.Style.STROKE
-                strokeWidth = 2f
-                color = COLOR_BORDER
-            }
-            val tagPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = COLOR_BANNER_SUB
-                textSize = 18f
-                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-            }
-            val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.WHITE
-                textSize = 33f
-                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-            }
-            val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = COLOR_BANNER_SUB
-                textSize = 19f
-                typeface = Typeface.SANS_SERIF
-            }
-            val kpiLblPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = COLOR_MUTED
-                textSize = 18f
-                typeface = Typeface.SANS_SERIF
-            }
-            val kpiValPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = COLOR_INK
-                textSize = 28f
-                typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-            }
-            val thPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = COLOR_PRIMARY
-                textSize = 19f
-                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-            }
-            val tdPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = COLOR_INK
-                textSize = 18.5f
-                typeface = Typeface.SANS_SERIF
-            }
-            val tdNumPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = COLOR_INK
-                textSize = 18f
-                typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-            }
-            val mutedPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = COLOR_MUTED
-                textSize = 18f
-                typeface = Typeface.SANS_SERIF
-            }
-
-            var y = pad
-
-            // 1. Banner Card
-            fillPaint.color = COLOR_PRIMARY
-            canvas.drawRoundRect(RectF(pad, y, pad + innerW, y + bannerH), 24f, 24f, fillPaint)
-            canvas.drawText("M245 SALES INTELLIGENCE", pad + 26f, y + 38f, tagPaint)
-            val tsW = tagPaint.measureText(doc.generatedAtLabel)
-            canvas.drawText(doc.generatedAtLabel, pad + innerW - 26f - tsW, y + 38f, tagPaint)
-            canvas.drawText(truncateText(doc.title, titlePaint, innerW - 52f), pad + 26f, y + 84f, titlePaint)
-            val subText = listOf(doc.subtitle, doc.filterSummary).filter { it.isNotBlank() }.joinToString(" · ")
-            canvas.drawText(truncateText(subText, subPaint, innerW - 52f), pad + 26f, y + 124f, subPaint)
-            y += bannerH + 24f
-
-            // 2. KPI 2-column grid
-            if (doc.kpis.isNotEmpty()) {
-                val gap = 16f
-                val tileW = (innerW - gap) / 2f
-                val tileH = 100f
-                doc.kpis.forEachIndexed { idx, (label, value) ->
-                    val r = idx / 2
-                    val c = idx % 2
-                    val left = pad + c * (tileW + gap)
-                    val top = y + r * (tileH + gap)
-                    val rect = RectF(left, top, left + tileW, top + tileH)
-                    fillPaint.color = COLOR_CARD
-                    canvas.drawRoundRect(rect, 18f, 18f, fillPaint)
-                    strokePaint.color = COLOR_BORDER
-                    canvas.drawRoundRect(rect, 18f, 18f, strokePaint)
-                    canvas.drawText(truncateText(label, kpiLblPaint, tileW - 36f), left + 20f, top + 34f, kpiLblPaint)
-                    canvas.drawText(truncateText(value, kpiValPaint, tileW - 36f), left + 20f, top + 76f, kpiValPaint)
-                }
-                y += kpiSectionH
-            }
-
-            // 3. Table Card
-            val tableRect = RectF(pad, y, pad + innerW, y + tableCardH)
-            fillPaint.color = COLOR_CARD
-            canvas.drawRoundRect(tableRect, 22f, 22f, fillPaint)
-            strokePaint.color = COLOR_BORDER
-            canvas.drawRoundRect(tableRect, 22f, 22f, strokePaint)
-
-            if (visibleRows.isEmpty()) {
-                canvas.drawText("Belum ada baris data pada halaman ini.", pad + 26f, y + 62f, mutedPaint)
-            } else {
-                // Header strip
-                val headRect = RectF(pad + 12f, y + 12f, pad + innerW - 12f, y + tableHeaderH)
-                fillPaint.color = COLOR_TABLE_HEAD_BG
-                canvas.drawRoundRect(headRect, 12f, 12f, fillPaint)
-                var hx = pad + 12f
-                colIndices.forEachIndexed { idx, colIdx ->
-                    val cw = colWidths[idx]
-                    val lbl = truncateText(doc.headers[colIdx], thPaint, cw - 16f)
-                    canvas.drawText(lbl, hx + 10f, y + 39f, thPaint)
-                    hx += cw
-                }
-
-                var ry = y + tableHeaderH + 6f
-                visibleRows.forEachIndexed { rIdx, row ->
-                    if (rIdx % 2 == 1) {
-                        fillPaint.color = COLOR_ZEBRA
-                        canvas.drawRect(RectF(pad + 12f, ry, pad + innerW - 12f, ry + rowH), fillPaint)
-                    }
-                    var rx = pad + 12f
-                    colIndices.forEachIndexed { idx, colIdx ->
-                        val cw = colWidths[idx]
-                        val raw = row.getOrNull(colIdx)
-                        val isNum = raw is Number
-                        val display = formatCellForDisplay(raw, colIdx in doc.decimalColumnIndices)
-                        val p = if (isNum) tdNumPaint else tdPaint
-                        val txt = truncateText(display, p, cw - 16f)
-                        if (isNum) {
-                            val tw = p.measureText(txt)
-                            canvas.drawText(txt, rx + cw - 10f - tw, ry + 29f, p)
-                        } else {
-                            canvas.drawText(txt, rx + 10f, ry + 29f, p)
-                        }
-                        rx += cw
-                    }
-                    ry += rowH
-                }
-
-                if (hasMoreRows) {
-                    val moreText = "+${doc.rows.size - maxPngRows} baris lainnya (pilih PDF atau Excel untuk daftar penuh)"
-                    canvas.drawText(truncateText(moreText, mutedPaint, innerW - 44f), pad + 22f, ry + 26f, mutedPaint)
-                }
-            }
-
-            // Footer
-            val footer = "M245 Sales Intelligence · Share Cepat Halaman Aktif"
-            val fw = mutedPaint.measureText(footer)
-            canvas.drawText(footer, (width - fw) / 2f, (totalHeight - 26).toFloat(), mutedPaint)
-
-            FileOutputStream(outFile).use { fos ->
-                bitmap.compress(Bitmap.CompressFormat.PNG, 96, fos)
-            }
-        } finally {
-            bitmap.recycle()
         }
         return outFile
     }
