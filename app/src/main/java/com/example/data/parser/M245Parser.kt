@@ -94,9 +94,6 @@ object M245Parser {
     private val nonAlphaNumRegex = Regex("[^a-z0-9]")
     private val headerScanRegex = Regex("faktur|tanggal|outlet|produk|salesman|qty|pelanggan", RegexOption.IGNORE_CASE)
     private val dmpHeaderRegex = Regex("outlet|pelanggan|customer|toko|no outlet|kodeoutlet", RegexOption.IGNORE_CASE)
-    private val cartonRegex = Regex("CAR\\s*/\\s*(\\d+)", RegexOption.IGNORE_CASE)
-    private val dmyRegex = Regex("^(\\d{1,2})[/\\-.](\\d{1,2})[/\\-.](\\d{2,4})")
-    private val ymdRegex = Regex("^(\\d{4})[/\\-.](\\d{1,2})[/\\-.](\\d{1,2})")
 
     private fun normKey(s: String): String =
         s.lowercase(Locale.ROOT).replace(nonAlphaNumRegex, "")
@@ -149,68 +146,11 @@ object M245Parser {
         return out
     }
 
-    fun toNum(raw: String?): Double {
-        if (raw.isNullOrBlank()) return Double.NaN
-        var s = raw.trim()
-        if (s == "-" || s == "—") return Double.NaN
-        s = s.replace(Regex("[Rp\\s]", RegexOption.IGNORE_CASE), "")
-        var neg = false
-        if (s.startsWith("(") && s.endsWith(")") && s.length > 2) {
-            neg = true
-            s = s.substring(1, s.length - 1)
-        }
-        val hasComma = s.contains(',')
-        val hasDot = s.contains('.')
-        if (hasComma && hasDot) {
-            s = if (s.lastIndexOf(',') > s.lastIndexOf('.')) {
-                s.replace(".", "").replace(',', '.')
-            } else {
-                s.replace(",", "")
-            }
-        } else if (hasComma) {
-            val parts = s.split(',')
-            s = if (parts.size == 2 && parts[1].length != 3) {
-                s.replace(',', '.')
-            } else {
-                s.replace(",", "")
-            }
-        } else if (hasDot) {
-            val parts = s.split('.')
-            if (parts.size > 2) {
-                s = s.replace(".", "")
-            } else if (parts.size == 2 && parts[1].length == 3) {
-                s = s.replace(".", "")
-            }
-        }
-        val n = s.toDoubleOrNull() ?: return Double.NaN
-        return if (neg) -n else n
-    }
+    fun toNum(raw: String?): Double = M245ValueParser.toNum(raw)
 
-    fun parseIsoDate(raw: String?): String? {
-        if (raw.isNullOrBlank()) return null
-        val s = raw.trim()
-        dmyRegex.find(s)?.let { m ->
-            val d = m.groupValues[1].toIntOrNull() ?: return null
-            val mo = m.groupValues[2].toIntOrNull() ?: return null
-            var y = m.groupValues[3].toIntOrNull() ?: return null
-            if (y < 100) y += 2000
-            if (mo !in 1..12 || d !in 1..31) return null
-            return String.format(Locale.US, "%04d-%02d-%02d", y, mo, d)
-        }
-        ymdRegex.find(s)?.let { m ->
-            val y = m.groupValues[1].toIntOrNull() ?: return null
-            val mo = m.groupValues[2].toIntOrNull() ?: return null
-            val d = m.groupValues[3].toIntOrNull() ?: return null
-            if (mo !in 1..12 || d !in 1..31) return null
-            return String.format(Locale.US, "%04d-%02d-%02d", y, mo, d)
-        }
-        return null
-    }
+    fun parseIsoDate(raw: String?): String? = M245ValueParser.parseIsoDate(raw)
 
-    private fun parseCartonFactor(kemasan: String): Double {
-        val m = cartonRegex.find(kemasan) ?: return Double.NaN
-        return m.groupValues[1].toDoubleOrNull() ?: Double.NaN
-    }
+    private fun parseCartonFactor(kemasan: String): Double = M245ValueParser.parseCartonFactor(kemasan)
 
     private fun findHeaderLine(lines: List<String>, regex: Regex): Int {
         val limit = minOf(lines.size, 20)
@@ -306,8 +246,7 @@ object M245Parser {
                 continue
             }
 
-            val ttChar = cell("transtype").uppercase(Locale.ROOT).firstOrNull() ?: 'F'
-            val isRet = ttChar == 'R'
+            val isRet = M245ValueParser.isReturnType(cell("transtype"))
 
             val amountRaw = toNum(cell("amount"))
             val totalRaw = toNum(cell("total"))
@@ -560,15 +499,7 @@ object M245Parser {
         )
     }
 
-    private fun computeIsoWeekLabel(dayIso: String): String {
-        val parts = dayIso.split('-')
-        if (parts.size < 3) return ""
-        val month = parts[1].toIntOrNull() ?: return ""
-        val day = parts[2].toIntOrNull() ?: return ""
-        val approxDayOfYear = (month - 1) * 30 + day
-        val weekNum = ((approxDayOfYear - 1) / 7) + 1
-        return "W$weekNum"
-    }
+    private fun computeIsoWeekLabel(dayIso: String): String = M245ValueParser.isoWeekLabel(dayIso)
 
     /**
      * Memory-bounded streaming parser for large CSV/TSV/TXT LBP & DMP files (100MB - 500MB+).
@@ -770,8 +701,7 @@ object M245Parser {
                         continue
                     }
 
-                    val ttChar = cell("transtype").uppercase(Locale.ROOT).firstOrNull() ?: 'F'
-                    val isRet = ttChar == 'R'
+                    val isRet = M245ValueParser.isReturnType(cell("transtype"))
 
                     val amountRaw = toNum(cell("amount"))
                     val totalRaw = toNum(cell("total"))

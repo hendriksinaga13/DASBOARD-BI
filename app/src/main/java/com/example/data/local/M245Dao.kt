@@ -113,10 +113,10 @@ interface M245Dao {
     @Query("SELECT * FROM transactions")
     suspend fun getAllTransactionsOnce(): List<TransactionEntity>
 
-    @Query("SELECT COUNT(*) || ':' || COALESCE(MAX(id), 0) || ':' || COALESCE(CAST(SUM(amount) AS INTEGER), 0) FROM transactions")
+    @Query("SELECT COUNT(*) || ':' || COALESCE(MAX(id), 0) || ':' || COALESCE(CAST(SUM(amount) AS INTEGER), 0) || ':' || COALESCE(CAST(SUM(total) AS INTEGER), 0) FROM transactions")
     fun observeTransactionsSignature(): Flow<String>
 
-    @Query("SELECT COUNT(*) || ':' || COALESCE(MAX(outletKey), '') || ':' || COALESCE(MAX(fileName), '') FROM outlet_master")
+    @Query("SELECT COUNT(*) || ':' || COALESCE(MAX(outletKey), '') || ':' || COALESCE(MAX(fileName), '') || ':' || COALESCE(SUM(LENGTH(outlet) + LENGTH(rayon) * 3 + LENGTH(channel) * 7 + LENGTH(salesman) * 11 + LENGTH(tipe) * 13), 0) FROM outlet_master")
     fun observeMasterOutletsSignature(): Flow<String>
 
     @Query("SELECT COUNT(*) FROM transactions")

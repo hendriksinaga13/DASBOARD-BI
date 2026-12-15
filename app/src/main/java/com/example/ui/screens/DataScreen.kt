@@ -635,7 +635,7 @@ fun DataScreen(
                                 color = bi.warning
                             )
                             Text(
-                                text = "Ringkas ${health.archivablePeriodCount} periode lama (${M245Formatters.fmtInt(health.archivableRowCount)} baris faktur) ke rekap bulanan permanen, hapus detail mentahnya & kompres DB (VACUUM)? 4 bulan terbaru tetap utuh.",
+                                text = "Ringkas ${health.archivablePeriodCount} periode lama (${M245Formatters.fmtInt(health.archivableRowCount)} baris faktur) ke rekap bulanan & kompres DB (VACUUM)? Detail transaksi tetap disimpan agar perbandingan LM/LY & 13W tetap akurat.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurface
                             )

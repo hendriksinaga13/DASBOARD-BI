@@ -16,293 +16,12 @@ object M245AnalyticsEngine {
 
     private val numRegex = Regex("\\d+")
 
-    private fun rowOmset(r: TransactionEntity): Double =
-        if (r.tt == "F") r.amount else -r.amount
+    /** Neto omset (canonical standard, see [M245CanonicalMath.netOmset]). */
+    private fun rowOmset(r: TransactionEntity): Double = M245CanonicalMath.netOmset(r)
 
     private fun extractFirstInt(raw: String?): Int? {
         if (raw.isNullOrBlank()) return null
         return numRegex.find(raw)?.value?.toIntOrNull()
-    }
-
-    fun computeDashboard(
-        allRows: List<TransactionEntity>,
-        allMasterOutlets: List<OutletMasterEntity>,
-        filterState: FilterState,
-        localFilters: Map<FilterScope, LocalFilterState> = emptyMap(),
-        workingDaysHk: Int,
-        pvmDim: PvmDim,
-        trendMode: TrendMode,
-        trendMetric: TrendMetric
-    ): DashboardComputedData {
-        if (allRows.isEmpty() && allMasterOutlets.isEmpty()) {
-            return DashboardComputedData()
-        }
-
-        val allMonths = allRows.asSequence()
-            .map { it.periode.trim() }
-            .filter { it.isNotEmpty() }
-            .distinct()
-            .sortedWith { a, b -> comparePeriods(a, b) }
-            .toList()
-
-        val effectiveActiveMonths = if (filterState.activeMonths.isNotEmpty()) {
-            filterState.activeMonths
-        } else {
-            allMonths.toSet()
-        }
-
-        val monthScopedRows = if (allMonths.isNotEmpty() && effectiveActiveMonths.isNotEmpty()) {
-            allRows.filter { effectiveActiveMonths.contains(it.periode.trim()) }
-        } else {
-            allRows
-        }
-
-        // Available filter options from monthScopedRows
-        val availableOptions = EnumMapBuilder.buildFilterOptions(monthScopedRows, allMasterOutlets)
-
-        // Compose Global Filter ∩ Local Filter Khusus per screen scope
-        val overviewLocal = localFilters[FilterScope.OVERVIEW] ?: LocalFilterState()
-        val outletLocal = localFilters[FilterScope.OUTLET] ?: LocalFilterState()
-        val salesmanLocal = localFilters[FilterScope.SALESMAN] ?: LocalFilterState()
-        val productLocal = localFilters[FilterScope.PRODUK] ?: LocalFilterState()
-
-        val globalFilteredRows = monthScopedRows.filter { r ->
-            UnifiedFilterEngine.matchTransaction(r, filterState)
-        }
-        val overviewRows = if (overviewLocal.isEmpty) {
-            globalFilteredRows
-        } else {
-            globalFilteredRows.filter { r -> UnifiedFilterEngine.matchTransaction(r, filterState, overviewLocal) }
-        }
-        val outletScopedRows = if (outletLocal.isEmpty) {
-            globalFilteredRows
-        } else {
-            globalFilteredRows.filter { r -> UnifiedFilterEngine.matchTransaction(r, filterState, outletLocal) }
-        }
-        val salesmanScopedRows = if (salesmanLocal.isEmpty) {
-            globalFilteredRows
-        } else {
-            globalFilteredRows.filter { r -> UnifiedFilterEngine.matchTransaction(r, filterState, salesmanLocal) }
-        }
-        val productScopedRows = if (productLocal.isEmpty) {
-            globalFilteredRows
-        } else {
-            globalFilteredRows.filter { r -> UnifiedFilterEngine.matchTransaction(r, filterState, productLocal) }
-        }
-
-        // Period warning (< 3 periods in entire loaded LBP dataset)
-        val distinctFPeriods = allRows.asSequence()
-            .filter { it.tt == "F" && it.periode.isNotBlank() }
-            .map { it.periode.trim() }
-            .distinct()
-            .sortedWith { a, b -> comparePeriods(a, b) }
-            .toList()
-        val periodWarning = if (distinctFPeriods.size in 1..2) {
-            distinctFPeriods.size to distinctFPeriods.joinToString(", ") { M245Formatters.formatMonthLabel(it) }
-        } else {
-            null
-        }
-
-        // Allowed salesmen active in LBP
-        val allowedSalesmen = allRows.asSequence()
-            .map { it.salesman.trim() }
-            .filter { it.isNotEmpty() && it != "—" }
-            .toHashSet()
-
-        val (overviewMasterCount, overviewNotYet) = computeMasterAndNotYet(
-            filteredRows = overviewRows,
-            masterOutlets = allMasterOutlets,
-            allowedSalesmen = allowedSalesmen,
-            filterState = filterState,
-            localFilter = overviewLocal
-        )
-
-        val kpi = computeKpiSummary(
-            rows = overviewRows,
-            masterCount = overviewMasterCount,
-            notYetCount = overviewNotYet.size
-        )
-
-        val dailySnapshot = computeDailySnapshot(overviewRows, kpi)
-        val pvm = computePvm(allRows, overviewRows, filterState, pvmDim)
-
-        // Unified 5W / 13W / LM Aggregate Benchmark for Overview (LBP Week & Periode basis)
-        val overviewBenchmark = AggregateBenchmarkEngine.computeOverallBenchmark(
-            allRows = allRows,
-            filteredRows = overviewRows,
-            globalFilter = filterState,
-            localFilter = overviewLocal
-        )
-        val comparison = if (overviewRows.isEmpty()) {
-            null
-        } else {
-            ComparisonSummary(
-                currentOmset = overviewBenchmark.currentOmset,
-                currentWeekly = overviewBenchmark.currentWeeklyOmset,
-                currentWeeks = overviewBenchmark.currentWeeks,
-                prevPeriode = overviewBenchmark.prevPeriode,
-                lastMonth = overviewBenchmark.totalLmOmset,
-                lastMonthWeeks = max(1, overviewBenchmark.lmWeeks),
-                deltaLmPct = overviewBenchmark.deltaLmPct,
-                lastYear = overviewBenchmark.totalLyOmset,
-                lastYearWeeks = max(1, overviewBenchmark.lyWeeks),
-                deltaLyPct = overviewBenchmark.deltaLyPct,
-                avg5w = overviewBenchmark.avg5wOmset,
-                delta5wPct = overviewBenchmark.delta5wPct,
-                avg13w = overviewBenchmark.avg13wOmset,
-                delta13wPct = overviewBenchmark.delta13wPct,
-                anchorLabel = overviewBenchmark.anchorLabel,
-                availableW5Count = overviewBenchmark.availableW5Count,
-                availableW13Count = overviewBenchmark.availableW13Count
-            )
-        }
-
-        val trend = computeTrend(overviewRows, trendMode, trendMetric)
-
-        // Channel Donut (Overview scope)
-        val totalOverviewOmset = kpi.omset
-        val channelMap = HashMap<String, Double>()
-        for (r in overviewRows) {
-            val ch = r.channel.ifBlank { "—" }
-            channelMap[ch] = (channelMap[ch] ?: 0.0) + rowOmset(r)
-        }
-        val channels = channelMap.entries
-            .sortedByDescending { it.value }
-            .take(6)
-            .map { (label, value) ->
-                ChannelSlice(
-                    label = label,
-                    value = value,
-                    sharePct = if (totalOverviewOmset > 0) (value / totalOverviewOmset) * 100.0 else 0.0
-                )
-            }
-
-        // Overview top charts
-        val overviewSalesmanTable = computeSalesmanPerformance(overviewRows, totalOverviewOmset, emptyMap())
-        val topSalesmen = overviewSalesmanTable.take(8).map {
-            RankedBarItem(
-                key = it.salesman,
-                label = it.salesman,
-                subtitle = "EC ${M245Formatters.fmtDec1(it.efektifCall)} · ${it.oa} OA",
-                value = it.omset,
-                sharePct = it.sharePct
-            )
-        }
-        val salesmanScatter = computeSalesmanScatter(overviewRows)
-
-        val overviewProductTable = computeProductContribution(overviewRows, totalOverviewOmset, emptyMap())
-        val topProducts = overviewProductTable.take(8).map {
-            RankedBarItem(
-                key = it.product,
-                label = it.product,
-                subtitle = "${it.pcode} · ${M245Formatters.fmtKtn(it.qtyCarton)}",
-                value = it.omset,
-                sharePct = it.sharePct
-            )
-        }
-        val regions = computeRegions(overviewRows, totalOverviewOmset)
-
-        // Salesman screen scope + Unified 5W / 13W / LM per Salesman
-        val (salesmanMasterCount, salesmanNotYet) = if (salesmanLocal == overviewLocal) {
-            overviewMasterCount to overviewNotYet
-        } else {
-            computeMasterAndNotYet(salesmanScopedRows, allMasterOutlets, allowedSalesmen, filterState, salesmanLocal)
-        }
-        val salesmanKpi = if (salesmanLocal == overviewLocal) {
-            kpi
-        } else {
-            computeKpiSummary(salesmanScopedRows, salesmanMasterCount, salesmanNotYet.size)
-        }
-        val (salesmanBenchmark, salesmanAggMap) = AggregateBenchmarkEngine.computeWithEntityBreakdown(
-            allRows = allRows,
-            filteredRows = salesmanScopedRows,
-            globalFilter = filterState,
-            localFilter = salesmanLocal,
-            fakturOnly = false,
-            keyExtractor = { it.salesman.ifBlank { "—" } }
-        )
-        val salesmanTable = computeSalesmanPerformance(salesmanScopedRows, salesmanKpi.omset, salesmanAggMap)
-        val activeSalesmanCount = salesmanScopedRows.asSequence().map { it.salesman }.filter { it.isNotBlank() }.distinct().count()
-
-        // Product screen scope + Unified 5W / 13W / LM per SKU
-        val productKpi = if (productLocal == overviewLocal) {
-            kpi
-        } else {
-            computeKpiSummary(productScopedRows, 0, 0)
-        }
-        val (productBenchmark, productAggMap) = AggregateBenchmarkEngine.computeWithEntityBreakdown(
-            allRows = allRows,
-            filteredRows = productScopedRows,
-            globalFilter = filterState,
-            localFilter = productLocal,
-            fakturOnly = false,
-            keyExtractor = { it.pcode.ifBlank { it.product } }
-        )
-        val productTable = computeProductContribution(productScopedRows, productKpi.omset, productAggMap)
-        val activeSkus = productScopedRows.asSequence().map { it.pcode }.filter { it.isNotBlank() }.distinct().count()
-        val activeSubbrands = productScopedRows.asSequence().map { it.subbrand }.filter { it.isNotBlank() }.distinct().count()
-
-        // Outlet screen scope + Unified 5W / 13W / LM per Outlet (LBP Week & Periode basis)
-        val (outletMasterCount, outletNotYet) = if (outletLocal == overviewLocal) {
-            overviewMasterCount to overviewNotYet
-        } else {
-            computeMasterAndNotYet(outletScopedRows, allMasterOutlets, allowedSalesmen, filterState, outletLocal)
-        }
-        val outletKpi = if (outletLocal == overviewLocal) {
-            kpi
-        } else {
-            computeKpiSummary(outletScopedRows, outletMasterCount, outletNotYet.size)
-        }
-        val (outletBenchmark, outletAggMap) = AggregateBenchmarkEngine.computeWithEntityBreakdown(
-            allRows = allRows,
-            filteredRows = outletScopedRows,
-            globalFilter = filterState,
-            localFilter = outletLocal,
-            fakturOnly = false,
-            keyExtractor = { it.outletNo.trim().ifEmpty { it.outlet.trim() } }
-        )
-        val (outAktif, outBelum, outSemua) = computeOutletMonitoring(
-            allRows = allRows,
-            filteredRows = outletScopedRows,
-            notYetOutlets = outletNotYet,
-            outletBenchmark = outletBenchmark,
-            outletAggregates = outletAggMap,
-            workingDaysHk = workingDaysHk
-        )
-
-        return DashboardComputedData(
-            allMonths = allMonths,
-            activePeriodWarnings = periodWarning,
-            availableOptions = availableOptions,
-            filteredRowCount = globalFilteredRows.size,
-            totalRowCount = allRows.size,
-            kpi = kpi,
-            outletKpi = outletKpi,
-            salesmanKpi = salesmanKpi,
-            productKpi = productKpi,
-            overviewBenchmark = overviewBenchmark,
-            outletBenchmark = outletBenchmark,
-            salesmanBenchmark = salesmanBenchmark,
-            productBenchmark = productBenchmark,
-            dailySnapshot = dailySnapshot,
-            pvm = pvm,
-            comparison = comparison,
-            trend = trend,
-            channels = channels,
-            topSalesmen = topSalesmen,
-            topProducts = topProducts,
-            regions = regions,
-            salesmanScatter = salesmanScatter,
-            salesmanTable = salesmanTable,
-            activeSalesmanCount = activeSalesmanCount,
-            outletRowsAktif = outAktif,
-            outletRowsBelum = outBelum,
-            outletRowsSemua = outSemua,
-            notYetOutletsRaw = outletNotYet,
-            productTable = productTable,
-            activeSkuCount = activeSkus,
-            activeSubbrandCount = activeSubbrands
-        )
     }
 
     // ═════════════════════════════════════════════════════════════════════════
@@ -701,17 +420,19 @@ object M245AnalyticsEngine {
         if (masterOutlets.isEmpty()) return 0 to emptyList()
 
         val txNo = HashSet<String>()
-        val txNameUpper = HashSet<String>()
-        val txKey = HashSet<String>()
+        // Names are only trusted for transactions that carry NO outlet number; otherwise a
+        // different outlet sharing the same name would mark the master outlet as "sudah order".
+        val txNameWithoutNo = HashSet<String>()
 
         for (r in filteredRows) {
-            if (r.tt != "F") continue
+            if (!M245CanonicalMath.isSale(r)) continue
             val no = r.outletNo.trim()
             val nm = r.outlet.trim()
-            if (no.isNotEmpty()) txNo.add(no)
-            if (nm.isNotEmpty()) txNameUpper.add(nm.uppercase(Locale.ROOT))
-            if (no.isNotEmpty() && nm.isNotEmpty()) txKey.add("$no|$nm")
-            if (r.outletKey.isNotEmpty()) txKey.add(r.outletKey)
+            if (no.isNotEmpty()) {
+                txNo.add(no.uppercase(Locale.ROOT))
+            } else if (nm.isNotEmpty()) {
+                txNameWithoutNo.add(nm.uppercase(Locale.ROOT))
+            }
         }
 
         var masterCount = 0
@@ -721,7 +442,7 @@ object M245AnalyticsEngine {
         for (o in masterOutlets) {
             val no = o.outletNo.trim()
             val nm = o.outlet.trim()
-            val dedupId = no.ifEmpty { nm }
+            val dedupId = M245CanonicalMath.canonicalOutletKey(no, nm)
             if (dedupId.isEmpty() || !seen.add(dedupId)) continue
 
             val sm = o.salesman.trim()
@@ -732,13 +453,10 @@ object M245AnalyticsEngine {
 
             masterCount++
 
-            val matchedNo = no.isNotEmpty() && txNo.contains(no)
-            val matchedName = nm.isNotEmpty() && txNameUpper.contains(nm.uppercase(Locale.ROOT))
-            val matchedKey = (no.isNotEmpty() && nm.isNotEmpty() && txKey.contains("$no|$nm")) ||
-                (no.isNotEmpty() && txKey.contains(no)) ||
-                (nm.isNotEmpty() && txKey.contains(nm))
+            val matchedNo = no.isNotEmpty() && txNo.contains(no.uppercase(Locale.ROOT))
+            val matchedName = nm.isNotEmpty() && txNameWithoutNo.contains(nm.uppercase(Locale.ROOT))
 
-            if (!matchedNo && !matchedName && !matchedKey) {
+            if (!matchedNo && !matchedName) {
                 notYet.add(o)
             }
         }
@@ -759,17 +477,29 @@ object M245AnalyticsEngine {
         var grossF = 0.0
         var grossR = 0.0
         var qtyCarton = 0.0
-        val fAmounts = ArrayList<Double>(rows.size)
+        // Transaction size statistics are per invoice (faktur), not per line item.
+        val invoiceTotals = HashMap<String, Double>()
+        val looseLineTotals = ArrayList<Double>()
 
         for (r in rows) {
             omset += rowOmset(r)
-            if (r.netCarton.isFinite()) qtyCarton += r.netCarton
-            if (r.tt == "F") {
+            val ctn = M245CanonicalMath.netCarton(r)
+            if (ctn.isFinite()) qtyCarton += ctn
+            if (M245CanonicalMath.isSale(r)) {
                 grossF += r.amount
-                fAmounts.add(r.amount)
-            } else if (r.tt == "R") {
+                if (M245CanonicalMath.isRealInvoice(r.invoice)) {
+                    val k = r.invoice.trim()
+                    invoiceTotals[k] = (invoiceTotals[k] ?: 0.0) + rowOmset(r)
+                } else {
+                    looseLineTotals.add(rowOmset(r))
+                }
+            } else {
                 grossR += r.amount
             }
+        }
+        val fAmounts = ArrayList<Double>(invoiceTotals.size + looseLineTotals.size).apply {
+            addAll(invoiceTotals.values)
+            addAll(looseLineTotals)
         }
 
         val prod = SharedRuleEngine.computeProductivityMetrics(rows)
@@ -844,34 +574,47 @@ object M245AnalyticsEngine {
         )
     }
 
-    private fun computePvm(
+    /**
+     * Price–Volume–Mix decomposition of Neto omset (faktur rows) between the active period and
+     * the immediately preceding calendar period (December of the previous year for January).
+     *
+     * Volume = (Qc − Qp) × avgPriceP
+     * Mix    = Σ (q_c,i − shareP_i × Qc) × priceP_i
+     * Price  = Σ (priceC_i − priceP_i) × q_c,i
+     * Identity: Price + Volume + Mix == totalChange (residual from items without carton qty is
+     * attributed to Mix). The previous version computed Mix per item, which is always ≈ 0.
+     */
+    fun computePvm(
         allRows: List<TransactionEntity>,
         filteredRows: List<TransactionEntity>,
         filterState: FilterState,
         dim: PvmDim
     ): PvmAnalysis? {
         val selectedPeriods = filterState.selections[FilterDimension.PERIODE].orEmpty()
-        val periodNumsFromFilter = selectedPeriods.mapNotNull(::extractFirstInt)
-        val filteredPeriodNums = filteredRows.mapNotNull { extractFirstInt(it.periode) }.distinct()
+        val sampleDay = filteredRows.firstOrNull()?.day ?: allRows.firstOrNull()?.day
+        val periodKeysFromFilter = selectedPeriods.mapNotNull { M245CanonicalMath.periodKey(it, sampleDay) }
+        val filteredPeriodKeys = filteredRows.mapNotNull { M245CanonicalMath.periodKey(it.periode, it.day) }.distinct()
 
-        val activePeriode = when {
-            periodNumsFromFilter.isNotEmpty() -> periodNumsFromFilter.maxOrNull()
-            filteredPeriodNums.isNotEmpty() -> filteredPeriodNums.maxOrNull()
+        val activeKey = when {
+            periodKeysFromFilter.isNotEmpty() -> periodKeysFromFilter.maxOrNull()
+            filteredPeriodKeys.isNotEmpty() -> filteredPeriodKeys.maxOrNull()
             else -> null
         } ?: return null
 
-        if (activePeriode <= 1) return null
-        val prevPeriode = activePeriode - 1
-
-        val currRows = allRows.filter {
-            extractFirstInt(it.periode) == activePeriode &&
-                it.tt == "F" &&
-                matchTransaction(it, filterState, ignoreTime = true)
+        val prevKey = when {
+            activeKey < 100 -> if (activeKey > 1) activeKey - 1 else return null
+            activeKey % 100 == 1 -> (activeKey / 100 - 1) * 100 + 12
+            else -> activeKey - 1
         }
-        val prevRows = allRows.filter {
-            extractFirstInt(it.periode) == prevPeriode &&
-                it.tt == "F" &&
-                matchTransaction(it, filterState, ignoreTime = true)
+
+        val currRows = ArrayList<TransactionEntity>()
+        val prevRows = ArrayList<TransactionEntity>()
+        for (r in allRows) {
+            if (!M245CanonicalMath.isSale(r)) continue
+            val k = M245CanonicalMath.periodKey(r.periode, r.day) ?: continue
+            if (k != activeKey && k != prevKey) continue
+            if (!matchTransaction(r, filterState, ignoreTime = true)) continue
+            if (k == activeKey) currRows.add(r) else prevRows.add(r)
         }
 
         if (currRows.isEmpty() || prevRows.isEmpty()) return null
@@ -888,8 +631,9 @@ object M245AnalyticsEngine {
                 }
                 if (key.isBlank()) continue
                 val b = map.getOrPut(key) { Bucket(label = lbl) }
-                if (r.netCarton.isFinite() && r.netCarton > 0.0) b.qty += r.netCarton
-                b.rev += r.amount
+                val ctn = M245CanonicalMath.netCarton(r)
+                if (ctn.isFinite() && ctn > 0.0) b.qty += ctn
+                b.rev += rowOmset(r)
             }
             return map
         }
@@ -900,9 +644,13 @@ object M245AnalyticsEngine {
         val totalPrev = prevMap.values.sumOf { it.rev }
         if (totalPrev <= 0.0) return null
 
+        val qtyCurTotal = curMap.values.sumOf { it.qty }
+        val qtyPrevTotal = prevMap.values.sumOf { it.qty }
+        val revPrevWithQty = prevMap.values.filter { it.qty > 0.0 }.sumOf { it.rev }
+        val avgPricePrev = if (qtyPrevTotal > 0.0) revPrevWithQty / qtyPrevTotal else 0.0
+
+        val volumeEffect = (qtyCurTotal - qtyPrevTotal) * avgPricePrev
         var priceEffect = 0.0
-        var volumeEffect = 0.0
-        var mixEffect = 0.0
         val movers = ArrayList<PvmMover>()
 
         val allKeys = HashSet<String>().apply {
@@ -915,17 +663,11 @@ object M245AnalyticsEngine {
             val p = prevMap[k] ?: Bucket(label = c.label)
 
             val curPrice = if (c.qty > 0.0) c.rev / c.qty else 0.0
-            val prevPrice = if (p.qty > 0.0) p.rev / p.qty else 0.0
+            val prevPrice = if (p.qty > 0.0) p.rev / p.qty else curPrice
 
-            val pEff = (curPrice - prevPrice) * c.qty
-            val vEff = (c.qty - p.qty) * prevPrice
+            priceEffect += (curPrice - prevPrice) * c.qty
+
             val delta = c.rev - p.rev
-            val mEff = delta - pEff - vEff
-
-            priceEffect += pEff
-            volumeEffect += vEff
-            mixEffect += mEff
-
             if (abs(delta) > 0.0) {
                 movers.add(
                     PvmMover(
@@ -934,23 +676,28 @@ object M245AnalyticsEngine {
                         delta = delta,
                         qtyPrev = p.qty,
                         qtyCur = c.qty,
-                        pricePrev = prevPrice,
+                        pricePrev = if (p.qty > 0.0) p.rev / p.qty else 0.0,
                         priceCur = curPrice
                     )
                 )
             }
         }
 
+        val totalChange = totalCur - totalPrev
+        // Mix = Σ (q_c,i − shareP_i × Qc) × priceP_i, which algebraically equals the remainder
+        // below; computing it as the remainder also absorbs items without carton quantity.
+        val mixEffect = totalChange - priceEffect - volumeEffect
+
         movers.sortByDescending { abs(it.delta) }
 
         return PvmAnalysis(
             dim = dim,
-            currentPeriode = activePeriode,
-            prevPeriode = prevPeriode,
-            filteredPeriodCount = filteredPeriodNums.size,
-            totalChange = totalCur - totalPrev,
-            totalQtyPrev = prevMap.values.sumOf { it.qty },
-            totalQtyCur = curMap.values.sumOf { it.qty },
+            currentPeriode = activeKey % 100,
+            prevPeriode = prevKey % 100,
+            filteredPeriodCount = filteredPeriodKeys.size,
+            totalChange = totalChange,
+            totalQtyPrev = qtyPrevTotal,
+            totalQtyCur = qtyCurTotal,
             priceEffect = priceEffect,
             volumeEffect = volumeEffect,
             mixEffect = mixEffect,
@@ -1123,10 +870,12 @@ object M245AnalyticsEngine {
 
         val map = HashMap<String, Acc>()
         for (r in rows) {
-            if (r.tt != "F") continue
             val acc = map.getOrPut(r.salesman) { Acc() }
-            acc.omset += r.amount
-            if (r.netCarton.isFinite()) acc.carton += r.netCarton
+            // Neto omset & carton include returns; activity metrics (EC/OA/IPT) use faktur only.
+            acc.omset += rowOmset(r)
+            val ctn = M245CanonicalMath.netCarton(r)
+            if (ctn.isFinite()) acc.carton += ctn
+            if (!M245CanonicalMath.isSale(r)) continue
             val day = r.day.trim()
             val outlet = r.outletKey.trim()
             val inv = r.invoice.trim()
@@ -1246,6 +995,7 @@ object M245AnalyticsEngine {
             var channel: String = "—",
             var capOms: Double = 0.0,
             var capCtn: Double = 0.0,
+            var hasSale: Boolean = false,
             val invoices: HashSet<String> = HashSet(),
             val skus: HashSet<String> = HashSet()
         )
@@ -1270,11 +1020,12 @@ object M245AnalyticsEngine {
             }
             // Net Sales (Faktur - Return) for fair anti-loading evaluation
             h.capOms += rowOmset(r)
-            val rawCtn = if (r.netCarton.isFinite()) r.netCarton else r.qtyCarton
-            if (rawCtn.isFinite()) {
-                h.capCtn += if (r.tt == "F") rawCtn else -rawCtn
-            }
-            if (r.tt == "F") {
+            // netCarton is already signed (negative for returns); negating it again turned
+            // returns into additional cartons.
+            val netCtn = M245CanonicalMath.netCarton(r)
+            if (netCtn.isFinite()) h.capCtn += netCtn
+            if (M245CanonicalMath.isSale(r)) {
+                h.hasSale = true
                 if (r.invoice.isNotBlank()) h.invoices.add(r.invoice.trim())
                 val skuKey = r.pcode.ifBlank { r.product }.trim()
                 if (skuKey.isNotEmpty()) h.skus.add(skuKey)
@@ -1353,12 +1104,13 @@ object M245AnalyticsEngine {
                 pacingGapOms = h.capOms - pacingTgtOms,
                 elapsedHk = elapsedHk,
                 targetHk = effectiveHk
-            )
-        }.sortedWith(compareByDescending<OutletMonitoringRow> { it.capaiOms }.thenByDescending { it.tgtOms })
+            ) to h.hasSale
+        }.sortedWith(compareByDescending<Pair<OutletMonitoringRow, Boolean>> { it.first.capaiOms }.thenByDescending { it.first.tgtOms })
 
-        val aktif = allUi.filter { !it.isNotYet }
-        val belum = allUi.filter { it.isNotYet }
-        return Triple(aktif, belum, allUi)
+        // Outlets that only have return rows in the period are not "Aktif" (no faktur).
+        val aktif = allUi.filter { (row, hasSale) -> !row.isNotYet && hasSale }.map { it.first }
+        val belum = allUi.filter { it.first.isNotYet }.map { it.first }
+        return Triple(aktif, belum, allUi.map { it.first })
     }
 
     private fun computeProductContribution(
@@ -1492,52 +1244,6 @@ object M245AnalyticsEngine {
             lifetimeOutlets = outlets.size,
             lifetimeReturn = grossR,
             recentTransactions = recent
-        )
-    }
-
-    fun buildOutletEntityDetail(
-        allRows: List<TransactionEntity>,
-        outletNameOrNo: String
-    ): EntityDetail {
-        val matched = allRows.filter {
-            it.outlet.equals(outletNameOrNo, ignoreCase = true) ||
-                it.outletNo.equals(outletNameOrNo, ignoreCase = true)
-        }
-        val displayName = matched.firstOrNull()?.outlet ?: outletNameOrNo
-        var omset = 0.0
-        var grossR = 0.0
-        var carton = 0.0
-        val invoices = HashSet<String>()
-
-        for (r in matched) {
-            omset += rowOmset(r)
-            if (r.netCarton.isFinite()) carton += r.netCarton
-            if (r.tt == "F" && r.invoice.isNotBlank()) invoices.add(r.invoice)
-            if (r.tt == "R") grossR += r.amount
-        }
-
-        val sample = matched.firstOrNull()
-        val meta = buildList {
-            if (sample != null) {
-                if (sample.outletNo.isNotBlank()) add("No Outlet" to sample.outletNo)
-                if (sample.salesman != "—") add("Salesman" to sample.salesman)
-                if (sample.rayon != "—") add("Rayon" to sample.rayon)
-                if (sample.kabupaten != "—") add("Kabupaten" to sample.kabupaten)
-                if (sample.channel != "—") add("Channel" to sample.channel)
-                if (sample.tipe != "—") add("Tipe" to sample.tipe)
-            }
-        }
-
-        return EntityDetail(
-            dimension = FilterDimension.RAYON, // informational header
-            value = displayName,
-            metadata = meta,
-            lifetimeOmset = omset,
-            lifetimeInvoices = invoices.size,
-            lifetimeCarton = carton,
-            lifetimeOutlets = if (matched.isNotEmpty()) 1 else 0,
-            lifetimeReturn = grossR,
-            recentTransactions = matched.sortedByDescending { it.day }.take(100)
         )
     }
 
@@ -1700,35 +1406,8 @@ object M245AnalyticsEngine {
         }
     }
 
-    private fun shiftIsoMonthPrefix(isoDate: String, deltaMonths: Int): String {
-        return try {
-            val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
-                timeZone = TimeZone.getTimeZone("UTC")
-            }
-            val parsed = sdf.parse(isoDate.take(10)) ?: return "9999-12"
-            val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
-                time = parsed
-                add(Calendar.MONTH, deltaMonths)
-            }
-            String.format(
-                Locale.US,
-                "%04d-%02d",
-                cal.get(Calendar.YEAR),
-                cal.get(Calendar.MONTH) + 1
-            )
-        } catch (_: Exception) {
-            "9999-12"
-        }
-    }
-
-    fun comparePeriods(a: String, b: String): Int {
-        val na = extractFirstInt(a)
-        val nb = extractFirstInt(b)
-        if (na != null && nb != null && a.trim().all { it.isDigit() || it == 'P' || it == 'p' || it == 'W' || it == 'w' }) {
-            return na.compareTo(nb)
-        }
-        return a.compareTo(b)
-    }
+    /** Symmetric period/week ordering (delegates to [M245CanonicalMath.comparePeriodLabels]). */
+    fun comparePeriods(a: String, b: String): Int = M245CanonicalMath.comparePeriodLabels(a, b)
 }
 
 private object EnumMapBuilder {

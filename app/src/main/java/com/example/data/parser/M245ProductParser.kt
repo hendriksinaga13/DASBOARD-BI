@@ -22,7 +22,6 @@ data class ParsedProductMasterResult(
 object M245ProductParser {
 
     private val nonAlphaNum = Regex("[^a-z0-9]")
-    private val cartonRegex = Regex("(?:CAR|CTN|KRT)\\s*/\\s*(\\d+)", RegexOption.IGNORE_CASE)
     private val cellColRegex = Regex("^([A-Za-z]+)")
 
     fun parseStream(fileName: String, inputStream: InputStream): ParsedProductMasterResult {
@@ -374,22 +373,9 @@ object M245ProductParser {
         return "SKU_${slug.ifBlank { "ITEM" }}"
     }
 
-    private fun extractCartonFactor(kemasan: String): Double {
-        return cartonRegex.find(kemasan)?.groupValues?.getOrNull(1)?.toDoubleOrNull() ?: 0.0
-    }
+    private fun extractCartonFactor(kemasan: String): Double =
+        M245ValueParser.parseCartonFactor(kemasan).takeIf { it.isFinite() } ?: 0.0
 
-    private fun parseDouble(raw: String?): Double {
-        if (raw.isNullOrBlank()) return 0.0
-        var s = raw.trim().replace("Rp", "", ignoreCase = true).replace(" ", "")
-        if (s.contains('.') && s.contains(',')) {
-            s = if (s.lastIndexOf(',') > s.lastIndexOf('.')) {
-                s.replace(".", "").replace(',', '.')
-            } else {
-                s.replace(",", "")
-            }
-        } else if (s.contains(',')) {
-            s = s.replace(',', '.')
-        }
-        return s.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
-    }
+    private fun parseDouble(raw: String?): Double =
+        M245ValueParser.toNum(raw).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
 }

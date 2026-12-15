@@ -178,8 +178,8 @@ object M245RollupEngine {
 
     /**
      * Locks permanent monthly summaries (isArchived = 1) for periods older than the newest
-     * [keepHotMonths] periods, deletes raw transaction rows for those old periods, and
-     * refreshes hot rollups. Caller should follow up with WAL checkpoint + VACUUM.
+     * [keepHotMonths] periods and refreshes hot rollups. Non-destructive: raw transaction
+     * rows are preserved (see note inside). Caller may follow up with WAL checkpoint + VACUUM.
      */
     suspend fun archiveOldPeriods(
         database: M245Database,
@@ -197,7 +197,7 @@ object M245RollupEngine {
             )
         }
 
-        val prunedCount = inspection.archivableRowCount
+        val prunedCount = 0
         val now = System.currentTimeMillis()
         val db = database.openHelper.writableDatabase
         val placeholders = oldPeriods.joinToString(",") { "?" }
@@ -243,11 +243,9 @@ object M245RollupEngine {
                 insertArgs.toTypedArray()
             )
 
-            // 2. Delete raw transaction detail rows for archived old periods
-            db.execSQL(
-                "DELETE FROM transactions WHERE periode IN ($placeholders)",
-                oldPeriods.toTypedArray()
-            )
+            // NOTE: Raw transaction rows are intentionally kept. Dashboards (LM/LY, 5W/13W,
+            // Must-Have, Insight) read the transactions table directly and never the monthly
+            // rollup, so deleting detail rows silently erased historical comparisons.
 
             db.setTransactionSuccessful()
         } finally {

@@ -40,7 +40,6 @@ object M245DatabaseTransferEngine {
 
     private val SQLITE_MAGIC = "SQLite format 3\u0000".toByteArray(Charsets.US_ASCII)
     private val nonAlphaNum = Regex("[^a-z0-9]")
-    private val cartonRegex = Regex("CAR\\s*/\\s*(\\d+)", RegexOption.IGNORE_CASE)
     private val dmyRegex = Regex("^(\\d{1,2})[/\\-.](\\d{1,2})[/\\-.](\\d{2,4})")
     private val ymdRegex = Regex("^(\\d{4})[/\\-.](\\d{1,2})[/\\-.](\\d{1,2})")
 
@@ -2228,25 +2227,11 @@ object M245DatabaseTransferEngine {
         return 0L
     }
 
-    private fun parseNumericString(raw: String?): Double {
-        if (raw.isNullOrBlank()) return 0.0
-        var s = raw.trim().replace("Rp", "", ignoreCase = true).replace(" ", "")
-        if (s.contains('.') && s.contains(',')) {
-            s = if (s.lastIndexOf(',') > s.lastIndexOf('.')) {
-                s.replace(".", "").replace(',', '.')
-            } else {
-                s.replace(",", "")
-            }
-        } else if (s.contains(',')) {
-            s = s.replace(',', '.')
-        }
-        return s.toDoubleOrNull()?.takeIf { it.isFinite() } ?: 0.0
-    }
+    private fun parseNumericString(raw: String?): Double =
+        M245ValueParser.toNum(raw).takeIf { it.isFinite() } ?: 0.0
 
-    private fun extractCartonFactor(kemasan: String): Double {
-        val m = cartonRegex.find(kemasan) ?: return 0.0
-        return m.groupValues.getOrNull(1)?.toDoubleOrNull() ?: 0.0
-    }
+    private fun extractCartonFactor(kemasan: String): Double =
+        M245ValueParser.parseCartonFactor(kemasan).takeIf { it.isFinite() } ?: 0.0
 
     private fun normalizeDateIso(raw: String): String {
         val s = raw.trim()

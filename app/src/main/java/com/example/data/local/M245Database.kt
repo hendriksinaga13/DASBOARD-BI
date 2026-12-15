@@ -30,7 +30,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         SkuRecencySummaryEntity::class
     ],
     version = 14,
-    exportSchema = false
+    exportSchema = true
 )
 abstract class M245Database : RoomDatabase() {
     abstract fun dao(): M245Dao
@@ -542,7 +542,9 @@ abstract class M245Database : RoomDatabase() {
                         MIGRATION_12_13,
                         MIGRATION_13_14
                     )
-                    .fallbackToDestructiveMigration(true)
+                    // Only wipe on downgrade. A missing upgrade migration must fail loudly instead of
+                    // silently deleting every imported transaction, setting and photo reference.
+                    .fallbackToDestructiveMigrationOnDowngrade(true)
                     .build()
                     .also { INSTANCE = it }
             }

@@ -481,7 +481,7 @@ object SalesmanDailyTargetEngine {
         val directOmsetTarget = sc?.takeIf { it.hasOmsetTarget && it.targetOmset > 0.0 }?.targetOmset
             ?: executiveSummary.activeOmsetEvals
                 .filter { it.rule.salesman.equals(sm, ignoreCase = true) }
-                .sumOf { it.rule.targetOmset }
+                .sumOf { it.rule.effectiveTotalOmset }
         val resolvedTargetOmset = when {
             directOmsetTarget > 0.0 -> directOmsetTarget
             else -> orderedCards.sumOf { it.headlineTargetRp }

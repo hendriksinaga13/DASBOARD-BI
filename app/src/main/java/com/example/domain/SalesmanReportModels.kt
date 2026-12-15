@@ -310,13 +310,28 @@ object SalesmanReportBuilder {
         val activeDays = LinkedHashSet<String>()
         val ecPairs = LinkedHashSet<String>()
 
+        val invoiceSkus = HashMap<String, HashSet<String>>()
+
         for (r in scopedTx) {
-            totalOmset += r.total
-            totalCarton += r.netCarton
-            if (r.tt == "R") grossR += abs(r.total) else grossF += abs(r.total)
-            val oKey = r.outletKey.ifBlank { r.outletNo.ifBlank { r.outlet } }
+            // Neto omset & carton include returns (canonical standard).
+            totalOmset += M245CanonicalMath.netOmset(r)
+            val ctn = M245CanonicalMath.netCarton(r)
+            if (ctn.isFinite()) totalCarton += ctn
+            // Gross faktur vs gross return use the same basis as the dashboard KPI (amount).
+            if (M245CanonicalMath.isReturn(r)) {
+                grossR += abs(r.amount)
+                continue
+            }
+            grossF += abs(r.amount)
+            // Activity metrics (OA, faktur, HK, EC, IPT) only count faktur rows.
+            val oKey = M245CanonicalMath.canonicalOutletKey(r)
             if (oKey.isNotBlank()) activeOutletKeys.add(oKey)
-            if (r.invoice.isNotBlank() && r.invoice != "-") invoiceSet.add(r.invoice)
+            if (M245CanonicalMath.isRealInvoice(r.invoice)) {
+                val inv = r.invoice.trim()
+                invoiceSet.add(inv)
+                val sku = com.example.domain.settings.SharedRuleEngine.skuKeyFor(r)
+                if (sku.isNotBlank()) invoiceSkus.getOrPut(inv) { HashSet() }.add(sku)
+            }
             if (r.day.isNotBlank()) {
                 activeDays.add(r.day)
                 if (oKey.isNotBlank()) ecPairs.add("${r.day}|$oKey")
@@ -329,7 +344,8 @@ object SalesmanReportBuilder {
         val masterCount = scopedMaster.size
         val coveragePct = if (masterCount > 0) (oaCount.toDouble() / masterCount.toDouble()) * 100.0 else 0.0
         val efektifCall = if (activeDays.isNotEmpty()) ecPairs.size.toDouble() / hkActive.toDouble() else 0.0
-        val avgIpt = if (invoiceCount > 0) scopedTx.size.toDouble() / invoiceCount.toDouble() else 0.0
+        // IPT = average number of distinct SKUs per faktur (not raw line count).
+        val avgIpt = if (invoiceSkus.isNotEmpty()) invoiceSkus.values.sumOf { it.size }.toDouble() / invoiceSkus.size.toDouble() else 0.0
         val retRatePct = if (grossF > 0.0) (grossR / grossF) * 100.0 else 0.0
 
         // Team Table & Scorecard integration

@@ -87,24 +87,28 @@ object AggregateBenchmarkEngine {
 
     private fun packKey(year: Int, number: Int): Long = year.toLong() * 100L + number.toLong()
 
-    private fun rowOmset(r: TransactionEntity): Double =
-        if (r.tt == "F") r.amount else -r.amount
+    /** Neto omset (canonical standard). */
+    private fun rowOmset(r: TransactionEntity): Double = M245CanonicalMath.netOmset(r)
 
     private fun rowCarton(r: TransactionEntity): Double {
-        val ctn = if (r.netCarton.isFinite()) r.netCarton else r.qtyCarton
+        val ctn = M245CanonicalMath.netCarton(r)
         return if (ctn.isFinite()) ctn else 0.0
     }
 
     private fun weekKeyOf(r: TransactionEntity, fallbackYear: Int): Long? {
-        val w = extractFirstInt(r.week) ?: return null
-        val y = extractYear(r.day) ?: fallbackYear
-        return packKey(y, w)
+        val day = r.day.takeIf { extractYear(it) != null } ?: "$fallbackYear"
+        val k = M245CanonicalMath.weekKey(r.week, day) ?: return null
+        return if (k >= 10_000) k.toLong() else packKey(fallbackYear, k)
     }
 
+    /**
+     * Resolves `yyyyMM` for the row. Previously `extractFirstInt("2025-11")` returned 2025,
+     * so the `YYYY-MM` fallback periode produced keys like 202525 and broke LM/LY.
+     */
     private fun periodeKeyOf(r: TransactionEntity, fallbackYear: Int): Long? {
-        val p = extractFirstInt(r.periode) ?: return null
-        val y = extractYear(r.day) ?: fallbackYear
-        return packKey(y, p)
+        val day = r.day.takeIf { extractYear(it) != null } ?: "$fallbackYear"
+        val k = M245CanonicalMath.periodKey(r.periode, day) ?: return null
+        return if (k >= 10_000) k.toLong() else packKey(fallbackYear, k)
     }
 
     /**
@@ -174,10 +178,12 @@ object AggregateBenchmarkEngine {
         }
         val activePeriodeNum = activePeriodeKey?.let { (it % 100L).toInt() }
 
-        // 5W & 13W windows: strict previous LBP weeks before activeWeekKey
-        // First collect chronological weeks strictly before activeWeekKey from loaded LBP
-        val priorWeeks = if (activeWeekKey != null) {
-            allWeekKeys.filter { it < activeWeekKey }
+        // 5W & 13W windows: strictly before the FIRST week of the active selection, so the
+        // baseline never overlaps the weeks being evaluated (e.g. a full-month PERIODE filter).
+        // With a single week selected this equals "< selectedWeekKey".
+        val windowReferenceKey: Long? = filteredWeekKeys.firstOrNull() ?: activeWeekKey
+        val priorWeeks = if (windowReferenceKey != null) {
+            allWeekKeys.filter { it < windowReferenceKey }
         } else {
             emptyList()
         }
@@ -191,6 +197,8 @@ object AggregateBenchmarkEngine {
                 prevInData
             } else if (activePeriodeNum != null && activePeriodeNum > 1) {
                 packKey((activePeriodeKey / 100L).toInt(), activePeriodeNum - 1)
+            } else if (activePeriodeNum == 1) {
+                packKey((activePeriodeKey / 100L).toInt() - 1, 12)
             } else {
                 null
             }
@@ -276,7 +284,7 @@ object AggregateBenchmarkEngine {
         val entityCurMap = if (keyExtractor != null) HashMap<String, EntCurAcc>() else null
 
         for (r in activeSource) {
-            val oms = if (fakturOnly) r.amount else rowOmset(r)
+            val oms = rowOmset(r)
             val ctn = rowCarton(r)
             currentOmset += oms
             currentCarton += ctn
@@ -332,7 +340,7 @@ object AggregateBenchmarkEngine {
         for (r in nonTimeRows) {
             val wk = weekKeyOf(r, anchor.activeYear)
             val pk = periodeKeyOf(r, anchor.activeYear)
-            val oms = if (fakturOnly) r.amount else rowOmset(r)
+            val oms = rowOmset(r)
             val ctn = rowCarton(r)
 
             val in5w = wk != null && anchor.w5Keys.contains(wk)

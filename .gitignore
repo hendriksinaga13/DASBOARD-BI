@@ -1,0 +1,31 @@
+# Gradle / Android
+.gradle/
+build/
+app/build/
+.kotlin/
+local.properties
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.jks
+*.keystore
+!debug.keystore
+
+# IDE
+.idea/
+*.iml
+.vscode/
+.DS_Store
+
+# Desktop C++
+desktop_cpp/build*/
+desktop_cpp/out/
+CMakeUserPresets.json
+
+# Secrets
+.env
+*.env

@@ -3,6 +3,7 @@ package com.example.domain.settings
 import com.example.data.local.OutletMasterEntity
 import com.example.data.local.SettingConfigEntity
 import com.example.data.local.TransactionEntity
+import com.example.domain.M245CanonicalMath
 import java.util.UUID
 import kotlin.math.max
 import org.json.JSONArray
@@ -262,7 +263,7 @@ object MustHaveRuleEngine {
         for (r in allTransactions) {
             val sm = r.salesman.trim()
             if (sm.isNotEmpty() && sm != "—") activeLbpSalesmen.add(sm)
-            val oKey = r.outletKey.trim()
+            val oKey = M245CanonicalMath.canonicalOutletKey(r)
             if (oKey.isNotEmpty()) {
                 if (!txChannelByOutlet.containsKey(oKey) && r.channel.isNotBlank() && r.channel != "—") {
                     txChannelByOutlet[oKey] = r.channel.trim()
@@ -289,15 +290,19 @@ object MustHaveRuleEngine {
         val totalSlotActual = HashMap<String, Double>()
 
         for (r in scopedTx) {
-            if (r.tt != "F") continue
-            val day = r.day.trim()
-            if (day.isNotEmpty()) hkDays.add(day)
-
-            val oKey = r.outletKey.trim()
+            // One canonical identity for LBP & DMP (LBP stores "no|name", DMP stores "no"),
+            // otherwise the same outlet was counted twice in the population.
+            val oKey = M245CanonicalMath.canonicalOutletKey(r)
             if (oKey.isEmpty()) continue
-            activeBuyers.add(oKey)
+            val isSale = M245CanonicalMath.isSale(r)
+            // Returns net off slot values but never create activity / buyers.
+            if (isSale) {
+                val day = r.day.trim()
+                if (day.isNotEmpty()) hkDays.add(day)
+                activeBuyers.add(oKey)
+            }
 
-            if (!txMetaByOutlet.containsKey(oKey)) {
+            if (isSale && !txMetaByOutlet.containsKey(oKey)) {
                 txMetaByOutlet[oKey] = OutletSeed(
                     outletKey = oKey,
                     outletNo = r.outletNo.trim().ifEmpty { oKey },
@@ -326,7 +331,7 @@ object MustHaveRuleEngine {
 
                 if (matchProd || matchSub) {
                     val value = SharedRuleEngine.extractRowMetric(r, matcher.slot.unit.sharedUnit)
-                    if (value.isFinite() && value > 0.0) {
+                    if (value.isFinite() && value != 0.0) {
                         val map = outletSlotValues.getOrPut(oKey) { HashMap() }
                         map[matcher.slot.id] = (map[matcher.slot.id] ?: 0.0) + value
                         totalSlotActual[matcher.slot.id] = (totalSlotActual[matcher.slot.id] ?: 0.0) + value
@@ -340,7 +345,7 @@ object MustHaveRuleEngine {
         var dmpMatchedCount = 0
 
         for (o in masterOutlets) {
-            val oKey = o.outletNo.trim().ifEmpty { o.outlet.trim() }
+            val oKey = M245CanonicalMath.canonicalOutletKey(o.outletNo, o.outlet)
             if (oKey.isEmpty() || population.containsKey(oKey)) continue
 
             val sm = o.salesman.trim()
@@ -356,7 +361,8 @@ object MustHaveRuleEngine {
                 continue
             }
 
-            val channel = txChannelByOutlet[oKey].orEmpty()
+            val channel = o.channel.trim().takeIf { it.isNotEmpty() && it != "—" }
+                ?: txChannelByOutlet[oKey].orEmpty()
             if (normChannels.isNotEmpty() && !normChannels.contains(SharedRuleEngine.normStr(channel))) {
                 continue
             }

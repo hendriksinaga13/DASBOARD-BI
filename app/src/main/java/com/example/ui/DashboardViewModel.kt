@@ -1176,6 +1176,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         executiveSummary: ExecutiveDashboardSummary
     ) {
         val currentState = _uiState.value
+        if (currentState.isSharingReport) return
         if (currentState.computed.totalRowCount == 0) {
             _uiState.update { it.copy(snackbarMessage = "Belum ada data penjualan untuk dibagikan") }
             return
@@ -1273,6 +1274,43 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                 salesmanReportTarget = salesmanName,
                 entityDetail = null
             )
+        }
+        // The report reads salesman/outlet/product tables that are computed lazily per tab;
+        // make sure they reflect the current filters even if those tabs were never visited.
+        ensureCompleteComputed()
+    }
+
+    private var completeComputeJob: Job? = null
+
+    /**
+     * Computes every tab slice for the current filter state in the background and publishes
+     * it, so cross-tab consumers (report sheets, profiles) never read stale or empty slices.
+     */
+    private fun ensureCompleteComputed() {
+        val state = _uiState.value
+        if (cachedTransactions.isEmpty() && cachedMasterOutlets.isEmpty()) return
+        val datasetVersion = cachedDatasetSnapshot.datasetVersion
+        val knownMonths = cachedDatasetSnapshot.allKnownMonths
+        val txs = cachedTransactions
+        val outlets = cachedMasterOutlets
+        completeComputeJob?.cancel()
+        completeComputeJob = viewModelScope.launch {
+            val full = withContext(Dispatchers.Default) {
+                computeCompleteComputedData(
+                    state = state,
+                    datasetVersion = datasetVersion,
+                    txs = txs,
+                    outlets = outlets,
+                    knownMonths = knownMonths
+                )
+            }
+            _uiState.update { cur ->
+                if (cur.filterState == state.filterState && cur.localFilters == state.localFilters) {
+                    cur.copy(computed = full)
+                } else {
+                    cur
+                }
+            }
         }
     }
 
@@ -2210,10 +2248,16 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
             repository.clearAll()
             val health = runCatching { repository.inspectDatabaseStorageHealth() }
                 .getOrDefault(_uiState.value.dbStorageHealth)
+            // Reset every filter scope & transient selection, not only the global filter,
+            // so no stale local filter / detail sheet points at deleted data.
             _uiState.update {
                 it.copy(
                     filterState = FilterState(),
+                    localFilters = emptyMap(),
                     recentParseErrors = emptyList(),
+                    selectedInsight = null,
+                    entityDetail = null,
+                    insights = emptyList(),
                     dbStorageHealth = health,
                     snackbarMessage = "Database lokal berhasil dibersihkan & dikompresi"
                 )
@@ -2265,7 +2309,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
             runCatching {
                 repository.archiveOldPeriods(keepHotMonths = keepHotMonths)
             }.onSuccess { res ->
-                val msg = if (res.prunedRowCount == 0 || res.archivedPeriods.isEmpty()) {
+                val msg = if (res.archivedPeriods.isEmpty()) {
                     "Semua periode masih dalam batas $keepHotMonths bulan terakhir — tidak ada bulan lama untuk diarsipkan"
                 } else {
                     val savedText = if (res.reclaimedBytes > 1024L) {
@@ -2273,7 +2317,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                     } else {
                         " · DB aktif ${formatDbSizeCompact(res.afterBytes)}"
                     }
-                    "${res.archivedPeriods.size} bulan lama (${M245Formatters.fmtInt(res.prunedRowCount)} baris faktur) diarsipkan permanen$savedText"
+                    "${res.archivedPeriods.size} bulan lama direkap ke ringkasan bulanan (detail transaksi tetap utuh)$savedText"
                 }
                 _uiState.update {
                     it.copy(

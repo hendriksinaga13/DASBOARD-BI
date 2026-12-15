@@ -364,8 +364,8 @@ class M245Repository(
 
     /**
      * Archives transactions older than the newest [keepHotMonths] (default 4) periods into
-     * permanent monthly rollups (isArchived = 1), deletes old raw transaction rows, refreshes
-     * hot rollups, and runs WAL checkpoint + VACUUM to immediately reclaim disk space.
+     * permanent monthly rollups (isArchived = 1), refreshes hot rollups, and runs WAL checkpoint +
+     * VACUUM to compact the file. Raw transaction rows are preserved (non-destructive).
      */
     suspend fun archiveOldPeriods(
         keepHotMonths: Int = M245RollupEngine.DEFAULT_KEEP_HOT_MONTHS
@@ -381,7 +381,7 @@ class M245Repository(
             keepHotMonths = keepHotMonths
         )
 
-        if (exec.prunedRowCount > 0) {
+        if (exec.archivedPeriods.isNotEmpty()) {
             val db = database.openHelper.writableDatabase
             runCatching { db.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() } }
             db.execSQL("VACUUM")

@@ -529,7 +529,7 @@ object ShareReportBuilder {
                 ShareCommercialLine(
                     moduleLabel = "Target",
                     title = ev.rule.name.ifBlank { "Target Omset" },
-                    metricText = "${M245Formatters.compactRp(ev.omsetAchievement.actual)} / ${M245Formatters.compactRp(ev.rule.targetOmset)}",
+                    metricText = "${M245Formatters.compactRp(ev.omsetAchievement.actual)} / ${M245Formatters.compactRp(ev.rule.effectiveTotalOmset)}",
                     statusLabel = M245Formatters.pct(ev.primaryPct)
                 )
             )

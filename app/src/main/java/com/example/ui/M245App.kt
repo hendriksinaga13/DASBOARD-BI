@@ -205,9 +205,11 @@ fun M245App(
         settingsViewModel.syncOverviewFilter(uiState.filterState, overviewLocalFilter)
     }
 
+    // Both Beranda sub-tabs (Executive & Overview) show settings-driven cards (targets, NPL),
+    // so evaluation must stay active on either of them.
     val isSettingsEvaluationActive = uiState.activeTab == AppTab.PENGATURAN ||
         uiState.activeTab == AppTab.INSIGHT ||
-        (uiState.activeTab == AppTab.OVERVIEW && uiState.homeSubTab == HomeSubTab.EXECUTIVE) ||
+        uiState.activeTab == AppTab.OVERVIEW ||
         uiState.showSalesmanReport ||
         uiState.showShareReport
     LaunchedEffect(isSettingsEvaluationActive) {
@@ -909,14 +911,14 @@ fun M245App(
         val productOptions = remember(
             uiState.computed.availableOptions,
             uiState.computed.productTable,
-            uiState.settingsState.catalog.products,
+            settingsState.catalog.products,
             uiState.productMasterList
         ) {
             (
                 uiState.productMasterList.map { it.productName } +
                     uiState.computed.availableOptions[FilterDimension.PRODUK].orEmpty() +
                     uiState.computed.productTable.map { it.product } +
-                    uiState.settingsState.catalog.products.map { it.name }
+                    settingsState.catalog.products.map { it.name }
                 )
                 .map { it.trim() }
                 .filter { it.isNotBlank() && it != "—" }
@@ -946,12 +948,12 @@ fun M245App(
         val fallbackProductNames = remember(
             uiState.computed.availableOptions,
             uiState.computed.productTable,
-            uiState.settingsState.catalog.products
+            settingsState.catalog.products
         ) {
             (
                 uiState.computed.availableOptions[FilterDimension.PRODUK].orEmpty() +
                     uiState.computed.productTable.map { it.product } +
-                    uiState.settingsState.catalog.products.map { it.name }
+                    settingsState.catalog.products.map { it.name }
                 )
                 .map { it.trim() }
                 .filter { it.isNotBlank() && it != "—" }

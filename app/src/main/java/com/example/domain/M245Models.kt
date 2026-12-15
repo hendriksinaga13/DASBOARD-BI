@@ -615,6 +615,5 @@ data class DashboardUiState(
     val selectedInsight: BusinessInsightItem? = null,
     val entityDetail: EntityDetail? = null,
     val computed: DashboardComputedData = DashboardComputedData(),
-    val settingsState: SettingsHubUiState = SettingsHubUiState(),
     val snackbarMessage: String? = null
 )

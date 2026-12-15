@@ -273,7 +273,8 @@ object StockCardEngine {
                 val key = pcode.uppercase(Locale.ROOT).ifBlank { pName.lowercase(Locale.ROOT) }
                 outletCartonByKey[key] = (outletCartonByKey[key] ?: 0.0) + resolveTxCartonQty(tx)
             }
-            activeWeeks = weekSet.size.coerceAtLeast(1).coerceAtMost(8)
+            // Divide by the real number of weeks summed (capping at 8 inflated the weekly average).
+            activeWeeks = weekSet.size.coerceAtLeast(1)
         }
 
         val topNewest = skuRecencyRollup
@@ -372,7 +373,6 @@ object StockCardEngine {
             .distinct()
             .size
             .coerceAtLeast(1)
-            .coerceAtMost(8)
 
         val outletCartonByKey = HashMap<String, Double>()
         outletTx.forEach { tx ->
@@ -480,12 +480,10 @@ object StockCardEngine {
     }
 
     private fun resolveTxCartonQty(tx: TransactionEntity): Double {
-        return when {
-            tx.netCarton.isFinite() && abs(tx.netCarton) > 0.0 -> abs(tx.netCarton)
-            tx.qtyCarton.isFinite() && abs(tx.qtyCarton) > 0.0 -> abs(tx.qtyCarton)
-            tx.netQty.isFinite() && abs(tx.netQty) > 0.0 -> abs(tx.netQty)
-            else -> 0.0
-        }
+        // Signed cartons (returns reduce the average). Pieces are NOT used as a fallback because
+        // mixing pcs into a carton average inflated SKUs without a carton factor.
+        val ctn = M245CanonicalMath.netCarton(tx)
+        return if (ctn.isFinite()) ctn else 0.0
     }
 
     fun summarize(cards: List<StockCardEntity>): StockCardKpiSummary {

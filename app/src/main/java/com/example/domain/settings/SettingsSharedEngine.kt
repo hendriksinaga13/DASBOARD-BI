@@ -213,10 +213,12 @@ object SharedRuleEngine {
 
     private val RCG_REGEX = Regex("""(?:RCG\s*/\s*|RENCENG\s+)(\d+)""", RegexOption.IGNORE_CASE)
 
+    private val whitespaceRun = Regex("\\s+")
+
     fun normStr(value: String?): String {
         val trimmed = value?.trim().orEmpty()
         if (trimmed.isEmpty() || trimmed == "—" || trimmed == "-") return ""
-        return trimmed.uppercase().replace(Regex("\\s+"), " ")
+        return trimmed.uppercase(java.util.Locale.ROOT).replace(whitespaceRun, " ")
     }
 
     /**
@@ -245,7 +247,8 @@ object SharedRuleEngine {
             if (r.tt != "F") continue
             val day = r.day.trim()
             val outlet = r.outletKey.trim()
-            val invoice = r.invoice.trim()
+            // Blank / "-" placeholders are not real fakturs (otherwise they merge into one).
+            val invoice = r.invoice.trim().takeIf { com.example.domain.M245CanonicalMath.isRealInvoice(it) }.orEmpty()
             val skuKey = skuKeyFor(r)
 
             if (day.isNotEmpty()) hkDays.add(day)
@@ -444,8 +447,15 @@ object SharedRuleEngine {
         transactions: List<TransactionEntity>,
         scope: SharedScopeFilter
     ): List<TransactionEntity> {
-        val normChannels = scope.channels.map { normStr(it) }.filter { it.isNotEmpty() }.toSet()
-        val normTypes = scope.outletTypes.map { normStr(it) }.filter { it.isNotEmpty() }.toSet()
+        fun norm(values: Collection<String>) = values.map { normStr(it) }.filter { it.isNotEmpty() }.toSet()
+        // All scope comparisons are trimmed + case-insensitive (previously only channel/type were).
+        val normChannels = norm(scope.channels)
+        val normTypes = norm(scope.outletTypes)
+        val normSalesmen = norm(scope.salesmen)
+        val normDivisi = norm(scope.divisi)
+        val normSubbrands = norm(scope.subbrands)
+        val normProducts = norm(scope.products)
+        val normOutlets = norm(scope.outlets)
 
         return transactions.filter { r ->
             if (scope.periodKey.isNotBlank()) {
@@ -455,30 +465,41 @@ object SharedRuleEngine {
             }
             if (scope.startDate.isNotBlank() && r.day < scope.startDate) return@filter false
             if (scope.endDate.isNotBlank() && r.day > scope.endDate) return@filter false
-            if (scope.salesmen.isNotEmpty() && !scope.salesmen.contains(r.salesman)) return@filter false
-            if (scope.divisi.isNotEmpty() && !scope.divisi.contains(r.divisi)) return@filter false
-            if (scope.subbrands.isNotEmpty() && !scope.subbrands.contains(r.subbrand)) return@filter false
-            if (scope.products.isNotEmpty() && !scope.products.contains(r.product) && !scope.products.contains(r.pcode)) {
+            if (normSalesmen.isNotEmpty() && !normSalesmen.contains(normStr(r.salesman))) return@filter false
+            if (normDivisi.isNotEmpty() && !normDivisi.contains(normStr(r.divisi))) return@filter false
+            if (normSubbrands.isNotEmpty() && !normSubbrands.contains(normStr(r.subbrand))) return@filter false
+            if (normProducts.isNotEmpty() && !normProducts.contains(normStr(r.product)) && !normProducts.contains(normStr(r.pcode))) {
                 return@filter false
             }
             if (normChannels.isNotEmpty() && !normChannels.contains(normStr(r.channel))) return@filter false
             if (normTypes.isNotEmpty() && !normTypes.contains(normStr(r.tipe))) return@filter false
-            if (scope.outlets.isNotEmpty() && !scope.outlets.contains(r.outlet) && !scope.outlets.contains(r.outletKey)) {
+            if (normOutlets.isNotEmpty() &&
+                !normOutlets.contains(normStr(r.outlet)) &&
+                !normOutlets.contains(normStr(r.outletKey)) &&
+                !normOutlets.contains(normStr(r.outletNo))
+            ) {
                 return@filter false
             }
             true
         }
     }
 
+    private fun signedPcs(row: TransactionEntity): Double {
+        val q = if (row.netQty != 0.0 || row.qty == 0.0) row.netQty else row.qty
+        val mag = abs(q)
+        return if (row.tt.equals("R", ignoreCase = true)) -mag else mag
+    }
+
     fun extractRowMetric(row: TransactionEntity, unit: SharedMetricUnit): Double {
         return when (unit) {
-            SharedMetricUnit.RP -> if (row.tt == "R") -abs(row.amount) else row.amount
-            SharedMetricUnit.CARTON -> if (row.netCarton.isFinite()) abs(row.netCarton) else 0.0
-            SharedMetricUnit.PCS -> abs(row.netQty)
+            // All units are signed: return rows (tt = R) reduce achievement instead of adding to it.
+            SharedMetricUnit.RP -> com.example.domain.M245CanonicalMath.netOmset(row)
+            SharedMetricUnit.CARTON -> com.example.domain.M245CanonicalMath.netCarton(row).takeIf { it.isFinite() } ?: 0.0
+            SharedMetricUnit.PCS -> signedPcs(row)
             SharedMetricUnit.RCG -> {
                 val match = RCG_REGEX.find(row.kemasan)
                 val factor = match?.groupValues?.getOrNull(1)?.toDoubleOrNull() ?: 0.0
-                if (factor > 0.0) abs(row.netQty) / factor else 0.0
+                if (factor > 0.0) signedPcs(row) / factor else 0.0
             }
             else -> 0.0
         }

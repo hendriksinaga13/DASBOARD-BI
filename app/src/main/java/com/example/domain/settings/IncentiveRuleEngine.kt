@@ -294,7 +294,7 @@ object IncentiveRuleEngine {
             var actualCarton = 0.0
             for (r in rows) {
                 actualOmset += SharedRuleEngine.extractRowMetric(r, SharedMetricUnit.RP)
-                if (r.netCarton.isFinite()) actualCarton += r.netCarton
+                actualCarton += SharedRuleEngine.extractRowMetric(r, SharedMetricUnit.CARTON)
             }
             val prod = SharedRuleEngine.computeProductivityMetrics(rows)
             if (prod.hkRealized > maxHkRealized) maxHkRealized = prod.hkRealized
@@ -306,7 +306,7 @@ object IncentiveRuleEngine {
             // Resolve salesman target omset: explicit direct omset target -> rule reference target -> pro-rated global target
             val directTargetOmset = activeOmsetTargets
                 .filter { it.rule.salesman.equals(sm, ignoreCase = true) }
-                .sumOf { it.rule.targetOmset }
+                .sumOf { it.rule.effectiveTotalOmset }
             val targetOmset = when {
                 directTargetOmset > 0.0 -> directTargetOmset
                 rule.referenceTargetOmset > 0.0 -> rule.referenceTargetOmset
