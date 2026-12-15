@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForwardIos
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.ChecklistRtl
@@ -233,7 +234,7 @@ fun SettingsHubScreen(
 
         item(key = "modules_section_header") {
             Text(
-                text = "6 Modul Pengaturan Komersial",
+                text = "Studio KPI Dinamis & 6 Modul Standar",
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSurface
             )
@@ -345,14 +346,27 @@ private fun SettingModuleCard(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )
+                    val isDynamicStudio = mod == SettingModule.DYNAMIC_KPI
                     Surface(
-                        color = if (isReady) bi.positiveContainer else MaterialTheme.colorScheme.surfaceVariant,
+                        color = when {
+                            isDynamicStudio -> bi.purpleContainer
+                            isReady -> bi.positiveContainer
+                            else -> MaterialTheme.colorScheme.surfaceVariant
+                        },
                         shape = CircleShape
                     ) {
                         Text(
-                            text = if (isReady) "AKTIF" else "TAHAP $stepNumber",
+                            text = when {
+                                isDynamicStudio -> "DINAMIS"
+                                isReady -> "AKTIF"
+                                else -> "TAHAP $stepNumber"
+                            },
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (isReady) bi.positive else MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = when {
+                                isDynamicStudio -> bi.purple
+                                isReady -> bi.positive
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            },
                             modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                         )
                     }
@@ -392,6 +406,7 @@ private fun SettingModuleCard(
 }
 
 private fun iconForSettingModule(module: SettingModule): ImageVector = when (module) {
+    SettingModule.DYNAMIC_KPI -> Icons.Default.AutoAwesome
     SettingModule.TARGET -> Icons.Default.TrackChanges
     SettingModule.INSENTIF -> Icons.Default.Payments
     SettingModule.NPL -> Icons.Default.RocketLaunch

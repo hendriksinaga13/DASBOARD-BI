@@ -1,7 +1,9 @@
 package com.example.domain
 
 import com.example.data.local.OutletMasterEntity
+import com.example.data.local.ProductMasterEntity
 import com.example.data.local.TransactionEntity
+import com.example.domain.settings.HkCalendarConfig
 import com.example.domain.settings.SharedRuleEngine
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -17,7 +19,7 @@ object M245AnalyticsEngine {
     private val numRegex = Regex("\\d+")
 
     /** Neto omset (canonical standard, see [M245CanonicalMath.netOmset]). */
-    private fun rowOmset(r: TransactionEntity): Double = M245CanonicalMath.netOmset(r)
+    fun rowOmset(r: TransactionEntity): Double = M245CanonicalMath.netOmset(r)
 
     private fun extractFirstInt(raw: String?): Int? {
         if (raw.isNullOrBlank()) return null
@@ -55,6 +57,8 @@ object M245AnalyticsEngine {
         val salesmanKpi: KpiSummary,
         val salesmanBenchmark: AggregateBenchmarkSummary,
         val salesmanTable: List<SalesmanPerformanceRow>,
+        val salesmanTeamSummaries: List<SalesmanTeamSummaryRow> = emptyList(),
+        val salesmanPortfolioKpi: SalesmanPortfolioKpi = SalesmanPortfolioKpi(),
         val activeSalesmanCount: Int
     )
 
@@ -62,6 +66,10 @@ object M245AnalyticsEngine {
         val productKpi: KpiSummary,
         val productBenchmark: AggregateBenchmarkSummary,
         val productTable: List<ProductContributionRow>,
+        val productDivisionSummaries: List<ProductGroupSummaryRow> = emptyList(),
+        val productSubbrandSummaries: List<ProductGroupSummaryRow> = emptyList(),
+        val zeroSalesProducts: List<ZeroSalesProductRow> = emptyList(),
+        val productPortfolioKpi: ProductPortfolioKpi = ProductPortfolioKpi(),
         val activeSkuCount: Int,
         val activeSubbrandCount: Int
     )
@@ -272,7 +280,11 @@ object M245AnalyticsEngine {
         allRows: List<TransactionEntity>,
         allMasterOutlets: List<OutletMasterEntity>,
         filterState: FilterState,
-        salesmanLocal: LocalFilterState
+        salesmanLocal: LocalFilterState,
+        productMasterList: List<ProductMasterEntity> = emptyList(),
+        commercialRules: SalesmanCommercialRuleSet = SalesmanCommercialRuleSet(),
+        workingDaysHk: Int = 24,
+        hkConfig: HkCalendarConfig = HkCalendarConfig()
     ): SalesmanSliceData {
         val salesmanScopedRows = if (salesmanLocal.isEmpty) {
             base.globalFilteredRows
@@ -297,7 +309,21 @@ object M245AnalyticsEngine {
             fakturOnly = false,
             keyExtractor = { it.salesman.ifBlank { "—" } }
         )
-        val salesmanTable = computeSalesmanPerformance(salesmanScopedRows, salesmanKpi.omset, salesmanAggMap)
+        val portfolio = SalesmanIntelligenceEngine.computePortfolio(
+            allRows = allRows,
+            scopedRows = salesmanScopedRows,
+            allMasterOutlets = allMasterOutlets,
+            productMasterList = productMasterList,
+            ruleSet = commercialRules,
+            filterState = filterState,
+            salesmanLocal = salesmanLocal,
+            workingDaysHk = workingDaysHk,
+            hkConfig = hkConfig,
+            aggregates = salesmanAggMap
+        )
+        val salesmanTable = portfolio.salesmanTable.ifEmpty {
+            computeSalesmanPerformance(salesmanScopedRows, salesmanKpi.omset, salesmanAggMap)
+        }
         val activeSalesmanCount = salesmanScopedRows.asSequence()
             .map { it.salesman }
             .filter { it.isNotBlank() }
@@ -308,6 +334,8 @@ object M245AnalyticsEngine {
             salesmanKpi = salesmanKpi,
             salesmanBenchmark = salesmanBenchmark,
             salesmanTable = salesmanTable,
+            salesmanTeamSummaries = portfolio.teamSummaries,
+            salesmanPortfolioKpi = portfolio.portfolioKpi,
             activeSalesmanCount = activeSalesmanCount
         )
     }
@@ -316,7 +344,10 @@ object M245AnalyticsEngine {
         base: DashboardBaseContext,
         allRows: List<TransactionEntity>,
         filterState: FilterState,
-        productLocal: LocalFilterState
+        productLocal: LocalFilterState,
+        allMasterOutlets: List<OutletMasterEntity> = emptyList(),
+        productMasterList: List<ProductMasterEntity> = emptyList(),
+        programRules: ProductProgramRuleSet = ProductProgramRuleSet()
     ): ProductSliceData {
         val productScopedRows = if (productLocal.isEmpty) {
             base.globalFilteredRows
@@ -334,7 +365,20 @@ object M245AnalyticsEngine {
             fakturOnly = false,
             keyExtractor = { it.pcode.ifBlank { it.product } }
         )
-        val productTable = computeProductContribution(productScopedRows, productKpi.omset, productAggMap)
+        val portfolio = ProductIntelligenceEngine.computePortfolio(
+            allRows = allRows,
+            productScopedRows = productScopedRows,
+            allMasterOutlets = allMasterOutlets,
+            productMasterList = productMasterList,
+            allowedSalesmen = base.allowedSalesmen,
+            filterState = filterState,
+            productLocal = productLocal,
+            productAggMap = productAggMap,
+            programRules = programRules
+        )
+        val productTable = portfolio.productTable.ifEmpty {
+            computeProductContribution(productScopedRows, productKpi.omset, productAggMap)
+        }
         val activeSkus = productScopedRows.asSequence().map { it.pcode }.filter { it.isNotBlank() }.distinct().count()
         val activeSubbrands = productScopedRows.asSequence().map { it.subbrand }.filter { it.isNotBlank() }.distinct().count()
 
@@ -342,6 +386,10 @@ object M245AnalyticsEngine {
             productKpi = productKpi,
             productBenchmark = productBenchmark,
             productTable = productTable,
+            productDivisionSummaries = portfolio.divisionSummaries,
+            productSubbrandSummaries = portfolio.subbrandSummaries,
+            zeroSalesProducts = portfolio.zeroSalesProducts,
+            productPortfolioKpi = portfolio.portfolioKpi,
             activeSkuCount = activeSkus,
             activeSubbrandCount = activeSubbrands
         )
@@ -353,7 +401,8 @@ object M245AnalyticsEngine {
         allMasterOutlets: List<OutletMasterEntity>,
         filterState: FilterState,
         outletLocal: LocalFilterState,
-        workingDaysHk: Int
+        workingDaysHk: Int,
+        commercialRules: SalesmanCommercialRuleSet = SalesmanCommercialRuleSet()
     ): OutletSliceData {
         val outletScopedRows = if (outletLocal.isEmpty) {
             base.globalFilteredRows
@@ -378,7 +427,7 @@ object M245AnalyticsEngine {
             fakturOnly = false,
             keyExtractor = { it.outletNo.trim().ifEmpty { it.outlet.trim() } }
         )
-        val (outAktif, outBelum, outSemua) = computeOutletMonitoring(
+        val (rawAktif, rawBelum, rawSemua) = computeOutletMonitoring(
             allRows = allRows,
             filteredRows = outletScopedRows,
             notYetOutlets = outletNotYet,
@@ -386,6 +435,21 @@ object M245AnalyticsEngine {
             outletAggregates = outletAggMap,
             workingDaysHk = workingDaysHk
         )
+        val missionMap = OutletMissionEngine.evaluateForOutlets(
+            outlets = rawSemua,
+            allRows = allRows,
+            filteredRows = outletScopedRows,
+            commercialRules = commercialRules
+        )
+        val outAktif = if (missionMap.isEmpty()) rawAktif else rawAktif.map { r ->
+            missionMap[r.key]?.let { r.copy(mission = it) } ?: r
+        }
+        val outBelum = if (missionMap.isEmpty()) rawBelum else rawBelum.map { r ->
+            missionMap[r.key]?.let { r.copy(mission = it) } ?: r
+        }
+        val outSemua = if (missionMap.isEmpty()) rawSemua else rawSemua.map { r ->
+            missionMap[r.key]?.let { r.copy(mission = it) } ?: r
+        }
 
         return OutletSliceData(
             outletKpi = outletKpi,
@@ -949,7 +1013,11 @@ object M245AnalyticsEngine {
         }
 
         val effectiveHk = max(1, workingDaysHk)
-        val exactWeeks = effectiveHk / 6.0
+        val exactWeeks = if (outletBenchmark.activePeriodExpectedWeeks > 0) {
+            outletBenchmark.activePeriodExpectedWeeks.toDouble()
+        } else {
+            effectiveHk / 6.0
+        }
 
         val distinctPeriods = HashSet<String>()
         val distinctFakturDays = HashSet<String>()

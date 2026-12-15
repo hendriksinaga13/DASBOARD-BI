@@ -12,15 +12,24 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.RocketLaunch
+import androidx.compose.material.icons.filled.TrackChanges
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -39,6 +48,8 @@ import com.example.domain.settings.HkCalendarConfig
 import com.example.domain.settings.HkCalendarEngine
 import com.example.domain.settings.NplRule
 import com.example.domain.settings.SharedCatalog
+import com.example.domain.settings.TargetRule
+import com.example.domain.settings.TargetRuleEngine
 import com.example.ui.components.BiSectionCard
 import com.example.ui.components.CommercialEditorBottomActions
 import com.example.ui.components.CommercialEditorHeader
@@ -54,7 +65,6 @@ import com.example.ui.components.SharedSalesmanDropdown
 import com.example.ui.components.TargetDateRangeHkBanner
 import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.LocalBiColors
-import kotlin.math.roundToInt
 
 @Composable
 fun NplSettingScreen(
@@ -68,6 +78,7 @@ fun NplSettingScreen(
     onToggleActive: (NplRule) -> Unit,
     onDeleteRule: (NplRule) -> Unit,
     onExportConfigCsv: () -> Unit,
+    onOpenTargetSetting: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val editing = settingsState.editingNplRule
@@ -80,11 +91,13 @@ fun NplSettingScreen(
             onUpdateDraft = onUpdateDraft,
             onSave = onSaveDraft,
             onCancel = onCancelEdit,
+            onOpenTargetSetting = onOpenTargetSetting,
             modifier = modifier
         )
     } else {
         NplConfigListView(
             rules = settingsState.nplRules,
+            targetRules = settingsState.targetRules,
             hkConfig = settingsState.hkConfig,
             onBack = onBack,
             onStartCreate = onStartCreate,
@@ -92,6 +105,7 @@ fun NplSettingScreen(
             onToggleActive = onToggleActive,
             onDeleteRule = onDeleteRule,
             onExportConfigCsv = onExportConfigCsv,
+            onOpenTargetSetting = onOpenTargetSetting,
             modifier = modifier
         )
     }
@@ -100,6 +114,7 @@ fun NplSettingScreen(
 @Composable
 private fun NplConfigListView(
     rules: List<NplRule>,
+    targetRules: List<TargetRule>,
     hkConfig: HkCalendarConfig,
     onBack: () -> Unit,
     onStartCreate: () -> Unit,
@@ -107,6 +122,7 @@ private fun NplConfigListView(
     onToggleActive: (NplRule) -> Unit,
     onDeleteRule: (NplRule) -> Unit,
     onExportConfigCsv: () -> Unit,
+    onOpenTargetSetting: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val bi = LocalBiColors.current
@@ -184,13 +200,46 @@ private fun NplConfigListView(
                             }
                         )
                         HorizontalDivider(color = bi.borderSubtle)
+                        val resolved = remember(rule, targetRules) {
+                            TargetRuleEngine.resolveEffectiveNplTargets(rule, targetRules)
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            NplTargetCol("TARGET OA", if (rule.targetOa > 0) "${rule.targetOa} toko" else "—", Modifier.weight(1f))
-                            NplTargetCol("REPEAT ORDER", if (rule.targetRepeatOrder > 0) "${rule.targetRepeatOrder} toko" else "—", Modifier.weight(1f))
-                            NplTargetCol("TARGET KARTON", if (rule.targetCarton > 0.0) M245Formatters.fmtKtn(rule.targetCarton) else "—", Modifier.weight(1f))
+                            NplTargetCol("TARGET OA", if (resolved.targetOa > 0) "${resolved.targetOa} toko" else "—", Modifier.weight(1f))
+                            NplTargetCol("REPEAT ORDER", if (resolved.targetRepeatOrder > 0) "${resolved.targetRepeatOrder} toko" else "—", Modifier.weight(1f))
+                            NplTargetCol("TARGET KARTON", if (resolved.targetCarton > 0.0) M245Formatters.fmtKtn(resolved.targetCarton) else "—", Modifier.weight(1f))
+                        }
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (resolved.isFromTargetSetting) {
+                                        "Target aktif dari Target Setting (${resolved.linkedSalesmenCount} salesman) · anti-double"
+                                    } else {
+                                        "Atur angka target OA/RO/Karton per salesman di Target Setting"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(
+                                    onClick = onOpenTargetSetting,
+                                    modifier = Modifier.testTag("npl_list_open_target_setting_${rule.id}")
+                                ) {
+                                    Text("Atur Target")
+                                }
+                            }
                         }
                         CommercialRuleFooterRow(
                             isActive = rule.isActive,
@@ -246,6 +295,7 @@ private fun NplEditorForm(
     onUpdateDraft: ((NplRule) -> NplRule) -> Unit,
     onSave: () -> Unit,
     onCancel: () -> Unit,
+    onOpenTargetSetting: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val bi = LocalBiColors.current
@@ -345,53 +395,69 @@ private fun NplEditorForm(
             }
         }
 
-        item(key = "npl_targets") {
+        item(key = "npl_eligibility_and_target_info") {
             BiSectionCard(
-                title = "Target 3 Pilar NPL",
-                subtitle = "Realisasi Distribusi OA, Repeat Order (≥2 faktur) & Karton dihitung otomatis dari LBP & DMP"
+                title = "Kriteria Kelayakan & Target Per Salesman",
+                subtitle = "Angka target NPL diatur terpusat di Target Setting (anti-double perhitungan)"
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    CommercialNumberInput(
-                        fieldKey = "${draft.id}_oa",
-                        label = "Target Distribusi OA",
-                        initialValue = draft.targetOa.toDouble(),
-                        isDecimal = false,
-                        onValueChange = { v -> onUpdateDraft { it.copy(targetOa = v.roundToInt()) } },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("npl_target_oa_input")
-                    )
-                    CommercialNumberInput(
-                        fieldKey = "${draft.id}_ro",
-                        label = "Target Repeat Order",
-                        initialValue = draft.targetRepeatOrder.toDouble(),
-                        isDecimal = false,
-                        onValueChange = { v -> onUpdateDraft { it.copy(targetRepeatOrder = v.roundToInt()) } },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("npl_target_ro_input")
-                    )
-                }
+                CommercialNumberInput(
+                    fieldKey = "${draft.id}_min_ctn",
+                    label = "Min Ctn/Toko agar sah distribusi (Opsional)",
+                    initialValue = draft.minCartonPerOutlet,
+                    isDecimal = true,
+                    onValueChange = { v -> onUpdateDraft { it.copy(minCartonPerOutlet = v) } },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("npl_min_carton_input")
+                )
                 Spacer(modifier = Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    CommercialNumberInput(
-                        fieldKey = "${draft.id}_ctn",
-                        label = "Target Volume Karton",
-                        initialValue = draft.targetCarton,
-                        isDecimal = true,
-                        onValueChange = { v -> onUpdateDraft { it.copy(targetCarton = v) } },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("npl_target_carton_input")
-                    )
-                    CommercialNumberInput(
-                        fieldKey = "${draft.id}_min_ctn",
-                        label = "Min Ctn/Toko (Opsional)",
-                        initialValue = draft.minCartonPerOutlet,
-                        isDecimal = true,
-                        onValueChange = { v -> onUpdateDraft { it.copy(minCartonPerOutlet = v) } },
-                        modifier = Modifier.weight(1f)
-                    )
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.TrackChanges,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Target OA, Repeat Order & Karton di Target Setting",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                        }
+                        Text(
+                            text = "Simpan definisi produk launching di sini, lalu tetapkan angka target OA, Repeat Order (RO), Karton, dan EC per salesman di modul Target Setting sebagai Sub-Target (tidak menambah Total Target Omset Divisi).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                        FilledTonalButton(
+                            onClick = onOpenTargetSetting,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("npl_open_target_setting_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.OpenInNew,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Atur Target NPL di Target Setting")
+                        }
+                    }
                 }
             }
         }
@@ -399,7 +465,7 @@ private fun NplEditorForm(
         item(key = "npl_bottom") {
             CommercialEditorBottomActions(
                 saveEnabled = !dateInvalid,
-                saveLabel = "Simpan Target NPL",
+                saveLabel = "Simpan Definisi NPL",
                 onCancel = onCancel,
                 onSave = onSave
             )

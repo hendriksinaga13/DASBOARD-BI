@@ -648,6 +648,9 @@ fun OutletMissionChecklistPanel(
         if (mission.npl.isApplicable) add("NPL" to mission.npl)
         if (mission.program.isApplicable) add("PROGRAM BERJALAN" to mission.program)
         if (mission.mustHave.isApplicable) add("MUST HAVE SKU" to mission.mustHave)
+        mission.customPillars.forEach { custom ->
+            if (custom.status.isApplicable) add(custom.title.uppercase() to custom.status)
+        }
     }
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -882,6 +885,9 @@ fun OutletMissionDetailCard(
                     if (mission.npl.isApplicable) add("NPL" to mission.npl)
                     if (mission.program.isApplicable) add("PROGRAM BERJALAN" to mission.program)
                     if (mission.mustHave.isApplicable) add("MUST HAVE SKU" to mission.mustHave)
+                    mission.customPillars.forEach { custom ->
+                        if (custom.status.isApplicable) add(custom.title.uppercase() to custom.status)
+                    }
                 }
                 activePillars.forEachIndexed { idx, (title, st) ->
                     MissionDetailPillarBlock(

@@ -1775,7 +1775,11 @@ object M245DatabaseTransferEngine {
                         product = str(c, idx, "product", "namaproduk", "produk").ifBlank { "(tanpa nama)" },
                         kemasan = kemasan,
                         cartonFactor = cf,
-                        subbrand = str(c, idx, "subbrand", "subbrandname", "namasubbrand").ifBlank { "—" },
+                        subbrand = str(
+                            c, idx,
+                            "subbrandname", "subrandname", "namasubbrand", "namasubrand",
+                            "subbrand", "subrand"
+                        ).ifBlank { "—" },
                         divisi = str(c, idx, "divisi", "division", "kategori").ifBlank { "—" },
                         qty = qty,
                         netQty = netQty,
@@ -2137,7 +2141,11 @@ object M245DatabaseTransferEngine {
                         pcode = pcode.ifBlank { name.uppercase(Locale.ROOT).take(32) },
                         productName = name.ifBlank { pcode },
                         divisi = str(c, idx, "divisi", "division", "kategori").ifBlank { "—" },
-                        subbrand = str(c, idx, "subbrand", "brand", "namasubbrand").ifBlank { "—" },
+                        subbrand = str(
+                            c, idx,
+                            "subbrandname", "subrandname", "namasubbrand", "namasubrand",
+                            "subbrand", "subrand", "brand"
+                        ).ifBlank { "—" },
                         kemasan = str(c, idx, "kemasan", "packaging", "pack"),
                         unit = str(c, idx, "unit", "satuan").ifBlank { "carton" },
                         isiPerCarton = dbl(c, idx, "isipercarton", "isi", "cartonfactor"),

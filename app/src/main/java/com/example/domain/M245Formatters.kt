@@ -181,10 +181,51 @@ object M245Formatters {
         return trimmed.uppercase(Locale.ROOT)
     }
 
+    private val shortIndoMonths = arrayOf(
+        "Jan", "Feb", "Mar", "Apr", "Mei", "Jun",
+        "Jul", "Agu", "Sep", "Okt", "Nov", "Des"
+    )
+    private val yearExtractRegex = Regex("""\b(19\d{2}|20\d{2}|21\d{2})\b""")
+
     fun formatMonthLabel(rawMonth: String): String {
         val trimmed = rawMonth.trim()
         if (trimmed.isEmpty()) return "—"
         val normalized = normalizeFiscalPeriod(trimmed)
         return normalized.ifEmpty { trimmed }
+    }
+
+    fun hasMultipleYears(months: List<String>): Boolean {
+        val years = months.mapNotNull { extractYearFromMonth(it) }.distinct()
+        return years.size > 1
+    }
+
+    private fun extractYearFromMonth(rawMonth: String): Int? {
+        val trimmed = rawMonth.trim()
+        yearExtractRegex.find(trimmed)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { return it }
+        if (trimmed.length == 6 && trimmed.all { it.isDigit() }) {
+            val y = trimmed.substring(0, 4).toIntOrNull()
+            if (y != null && y in 1900..2199) return y
+        }
+        return null
+    }
+
+    /**
+     * Converts fiscal/month identifiers ("P01".."P12", "2025-01", "12") into compact
+     * Indonesian pill labels ("Jan", "Feb", ..., "Des"), optionally appending "'25"
+     * when the dataset spans multiple calendar years.
+     */
+    fun formatShortMonthPillLabel(rawMonth: String, includeYear: Boolean = false): String {
+        val trimmed = rawMonth.trim()
+        if (trimmed.isEmpty()) return "—"
+        val num = extractFiscalPeriodNumber(trimmed)
+        val base = when {
+            num != null && num in 1..12 -> shortIndoMonths[num - 1]
+            num == 13 -> "P13"
+            else -> formatMonthLabel(trimmed)
+        }
+        if (!includeYear) return base
+        val year = extractYearFromMonth(trimmed) ?: return base
+        val yy = year % 100
+        return String.format(Locale.US, "%s '%02d", base, yy)
     }
 }

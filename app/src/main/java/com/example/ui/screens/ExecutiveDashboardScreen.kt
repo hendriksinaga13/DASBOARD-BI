@@ -53,6 +53,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.Checklist
@@ -76,6 +77,7 @@ import com.example.ui.components.BiKpiCard
 import com.example.ui.components.BiSectionCard
 import com.example.ui.components.EmptyDashboardState
 import com.example.ui.components.ExecutiveCategoryFilterBar
+import com.example.ui.components.ExecutiveDynamicKpiCard
 import com.example.ui.components.ExecutiveFocusProductCard
 import com.example.ui.components.ExecutiveIncentiveCard
 import com.example.ui.components.ExecutiveMustHaveCard
@@ -88,6 +90,7 @@ import com.example.ui.components.ScreenLocalFilterStrip
 import com.example.ui.components.formatCompactMetric
 import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.LocalBiColors
+import kotlin.math.roundToInt
 
 @Composable
 fun ExecutiveDashboardScreen(
@@ -118,6 +121,7 @@ fun ExecutiveDashboardScreen(
     val showMustHave = filterType == ExecutiveFilterType.ALL || filterType == ExecutiveFilterType.MUST_HAVE
     val showFokus = filterType == ExecutiveFilterType.ALL || filterType == ExecutiveFilterType.FOKUS
     val showProgram = filterType == ExecutiveFilterType.ALL || filterType == ExecutiveFilterType.PROGRAM
+    val showDynamicKpi = filterType == ExecutiveFilterType.ALL || filterType == ExecutiveFilterType.DYNAMIC_KPI
 
     LazyColumn(
         modifier = modifier
@@ -400,6 +404,47 @@ fun ExecutiveDashboardScreen(
                     eval = ev,
                     onSelectOutlet = onOpenOutletDetail
                 )
+            }
+        }
+
+        if (showDynamicKpi && summary.activeDynamicKpiEvals.isNotEmpty()) {
+            item(key = "exec_dynamic_kpi_header") {
+                val weightInfo = if (summary.totalDynamicKpiWeightPct > 0.0) {
+                    " · Skor ${M245Formatters.pct(summary.weightedDynamicKpiScorePct)} (${summary.totalDynamicKpiWeightPct.roundToInt()}%)"
+                } else {
+                    ""
+                }
+                SectionMiniHeader(
+                    icon = Icons.Default.AutoAwesome,
+                    title = "KPI Dinamis (${summary.activeDynamicKpiEvals.size})$weightInfo",
+                    tint = LocalBiColors.current.purple,
+                    actionLabel = "Studio",
+                    onAction = { onOpenSettingModule(SettingModule.DYNAMIC_KPI) }
+                )
+            }
+            items(summary.activeDynamicKpiEvals, key = { "dkpi_${it.rule.id}" }) { ev ->
+                ExecutiveDynamicKpiCard(
+                    eval = ev,
+                    onOpenTargetSettings = { onOpenSettingModule(SettingModule.TARGET) }
+                )
+            }
+        } else if (filterType == ExecutiveFilterType.DYNAMIC_KPI) {
+            item(key = "exec_dynamic_kpi_empty") {
+                BiSectionCard(
+                    title = "Studio KPI Dinamis",
+                    subtitle = "Belum ada KPI dinamis aktif yang ditampilkan di Executive",
+                    headerAction = {
+                        TextButton(onClick = { onOpenSettingModule(SettingModule.DYNAMIC_KPI) }) {
+                            Text("Buka Studio")
+                        }
+                    }
+                ) {
+                    Text(
+                        text = "Rancang KPI custom (Repeat Order 3x, Min Omset Toko, Multi-SKU Combo, dll.) langsung dari Studio KPI Dinamis tanpa ubah kode.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
 
@@ -1000,6 +1045,9 @@ private fun ExecutiveProductivityTargetCard(eval: TargetRuleEvaluation) {
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     val detailParts = buildList {
+                                        if (lEval.entry.targetValue > 0.0) {
+                                            add("Capai ${M245Formatters.fmtDec1(lEval.actualDynamicValue)}/${M245Formatters.fmtDec1(lEval.entry.targetValue)}")
+                                        }
                                         if (lEval.entry.targetOmset > 0.0) {
                                             add("Oms ${M245Formatters.compactRp(lEval.actualOmset)}/${M245Formatters.compactRp(lEval.entry.targetOmset)}")
                                         }

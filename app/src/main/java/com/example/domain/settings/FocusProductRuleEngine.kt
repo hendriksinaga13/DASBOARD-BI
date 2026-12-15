@@ -105,10 +105,22 @@ object FocusProductRuleEngine {
     fun evaluateRule(
         rule: FocusProductRule,
         allTransactions: List<TransactionEntity>,
-        hkConfig: HkCalendarConfig
+        hkConfig: HkCalendarConfig,
+        activeTargetRules: List<TargetRule> = emptyList()
     ): FocusProductEvaluation {
         val hkSummary = HkCalendarEngine.calculateRange(rule.startDate, rule.endDate, hkConfig)
         val targetHk = max(1, hkSummary.workingDays)
+
+        val resolvedTargets = TargetRuleEngine.resolveEffectiveFocusTargets(rule, activeTargetRules)
+        val effectiveRule = if (resolvedTargets.isFromTargetSetting) {
+            rule.copy(
+                targetOmset = resolvedTargets.targetOmset,
+                targetCarton = resolvedTargets.targetCarton,
+                targetOa = resolvedTargets.targetOa
+            )
+        } else {
+            rule
+        }
 
         // Total omset in the same period & salesman scope (denominator for contribution %)
         val periodScopeTx = SharedRuleEngine.filterTransactionsByScope(
@@ -143,28 +155,28 @@ object FocusProductRuleEngine {
         val hkReal = prod.hkRealized
 
         val omsetAch = SharedRuleEngine.computeAchievement(
-            target = rule.targetOmset,
+            target = effectiveRule.targetOmset,
             actual = actualOmset,
             hkTarget = targetHk,
             hkRealized = hkReal
         )
         val cartonAch = SharedRuleEngine.computeAchievement(
-            target = rule.targetCarton,
+            target = effectiveRule.targetCarton,
             actual = actualCarton,
             hkTarget = targetHk,
             hkRealized = hkReal
         )
         val oaAch = SharedRuleEngine.computeAchievement(
-            target = rule.targetOa.toDouble(),
+            target = effectiveRule.targetOa.toDouble(),
             actual = prod.oa.toDouble(),
             hkTarget = targetHk,
             hkRealized = hkReal
         )
 
         val scored = ArrayList<Double>(3)
-        if (rule.targetOmset > 0.0) scored.add(omsetAch.pct)
-        if (rule.targetCarton > 0.0) scored.add(cartonAch.pct)
-        if (rule.targetOa > 0) scored.add(oaAch.pct)
+        if (effectiveRule.targetOmset > 0.0) scored.add(omsetAch.pct)
+        if (effectiveRule.targetCarton > 0.0) scored.add(cartonAch.pct)
+        if (effectiveRule.targetOa > 0) scored.add(oaAch.pct)
         val overallPct = if (scored.isNotEmpty()) scored.average() else 0.0
         val overallBand = when {
             overallPct >= 100.0 -> AchievementBand.ACHIEVED
@@ -175,7 +187,7 @@ object FocusProductRuleEngine {
         val sharePct = if (totalScopeOmset > 0.0) (actualOmset / totalScopeOmset) * 100.0 else 0.0
 
         return FocusProductEvaluation(
-            rule = rule,
+            rule = effectiveRule,
             hkRealized = hkReal,
             targetHk = targetHk,
             matchedLines = matched.size,

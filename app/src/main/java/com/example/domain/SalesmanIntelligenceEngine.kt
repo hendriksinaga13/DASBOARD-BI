@@ -3,11 +3,14 @@ package com.example.domain
 import com.example.data.local.OutletMasterEntity
 import com.example.data.local.ProductMasterEntity
 import com.example.data.local.TransactionEntity
+import com.example.domain.settings.DynamicKpiMetric
+import com.example.domain.settings.DynamicKpiRuleEngine
 import com.example.domain.settings.FocusProductRule
 import com.example.domain.settings.HkCalendarConfig
 import com.example.domain.settings.HkCalendarEngine
 import com.example.domain.settings.IncentiveRule
 import com.example.domain.settings.LinkedSettingCategory
+import com.example.domain.settings.LinkedSettingTargetEntry
 import com.example.domain.settings.MustHaveRule
 import com.example.domain.settings.NplRule
 import com.example.domain.settings.PromoProgramRule
@@ -968,11 +971,24 @@ object SalesmanIntelligenceEngine {
         val productGaps = toGapRows(prodAccMap, prodTargetMap, prodAgg)
 
         // 3. Evaluate Commercial Programs (Produk Fokus, NPL, Must Have SKU, Program Berjalan) for this salesman
-        val linkedByKey = HashMap<String, Pair<Double, Pair<Double, Double>>>() // "CAT|ruleId" -> (tgtOms, (tgtOa, tgtEc))
+        val linkedByKey = HashMap<String, LinkedSettingTargetEntry>()
         for (tr in matchedTargets) {
             for (le in tr.linkedSettingTargets) {
+                if (!le.hasAnyTarget) continue
                 val lk = "${le.category.key}|${le.ruleId}"
-                linkedByKey[lk] = le.targetOmset to (le.targetOa to le.targetEc)
+                val prev = linkedByKey[lk]
+                linkedByKey[lk] = if (prev == null) {
+                    le
+                } else {
+                    prev.copy(
+                        targetOmset = prev.targetOmset + le.targetOmset,
+                        targetCarton = prev.targetCarton + le.targetCarton,
+                        targetOa = prev.targetOa + le.targetOa,
+                        targetEc = prev.targetEc + le.targetEc,
+                        targetRepeatOrder = prev.targetRepeatOrder + le.targetRepeatOrder,
+                        targetValue = prev.targetValue + le.targetValue
+                    )
+                }
             }
         }
         val soldPcodes = smScopedRows.filter { it.tt == "F" }.map { it.pcode.trim().uppercase(Locale.ROOT) }.filter { it.isNotEmpty() }.toSet()
@@ -980,16 +996,16 @@ object SalesmanIntelligenceEngine {
 
         val programEvals = ArrayList<SalesmanProgramEvalRow>()
 
-        // 3a. Produk Fokus
+        // 3a. Produk Fokus (Single Source of Truth: Target Setting overrides legacy rule numbers; never doubles)
         for (fr in ruleSet.activeFocusRules) {
             if (fr.salesman.isNotBlank() && norm(fr.salesman) != smNorm) continue
             val matched = filterRowsForProductRule(smScopedRows, fr.divisi, fr.subbrands, fr.products)
             val m = computeProgramMetrics(matched)
             val linked = linkedByKey["${LinkedSettingCategory.PRODUK_FOKUS.key}|${fr.id}"]
-            val tgtOms = linked?.first?.takeIf { it > 0.0 } ?: fr.targetOmset
-            val tgtOa = linked?.second?.first?.roundToInt()?.takeIf { it > 0 } ?: fr.targetOa
-            val tgtEc = linked?.second?.second ?: 0.0
-            val tgtCtn = fr.targetCarton
+            val tgtOms = if (linked != null) linked.targetOmset else fr.targetOmset
+            val tgtOa = if (linked != null) linked.targetOa.roundToInt() else fr.targetOa
+            val tgtEc = linked?.targetEc ?: 0.0
+            val tgtCtn = if (linked != null) linked.targetCarton else fr.targetCarton
             val ach = computeCombinedProgramAch(m.omset, tgtOms, m.oa, tgtOa, m.ec, tgtEc, m.carton, tgtCtn)
             val hasTgt = tgtOms > 0.0 || tgtOa > 0 || tgtEc > 0.0 || tgtCtn > 0.0
             val unsold = findUnsoldSkusForRule(fr.divisi, fr.subbrands, fr.products, productMasterList, soldPcodes, soldNames, coverage)
@@ -1017,20 +1033,21 @@ object SalesmanIntelligenceEngine {
             )
         }
 
-        // 3b. NPL
+        // 3b. NPL (Single Source of Truth: Target Setting overrides legacy rule numbers; never doubles)
         for (nr in ruleSet.activeNplRules) {
             if (nr.salesman.isNotBlank() && norm(nr.salesman) != smNorm) continue
             val matched = filterRowsForProductRule(smScopedRows, nr.divisi, nr.subbrands, nr.products)
             val m = computeProgramMetrics(matched)
             val linked = linkedByKey["${LinkedSettingCategory.NPL.key}|${nr.id}"]
-            val tgtOms = linked?.first ?: 0.0
-            val tgtOa = linked?.second?.first?.roundToInt()?.takeIf { it > 0 } ?: nr.targetOa
-            val tgtEc = linked?.second?.second ?: 0.0
-            val tgtCtn = nr.targetCarton
+            val tgtOms = linked?.targetOmset ?: 0.0
+            val tgtOa = if (linked != null) linked.targetOa.roundToInt() else nr.targetOa
+            val tgtEc = linked?.targetEc ?: 0.0
+            val tgtCtn = if (linked != null) linked.targetCarton else nr.targetCarton
+            val tgtRo = if (linked != null) linked.targetRepeatOrder else nr.targetRepeatOrder
             val ach = computeCombinedProgramAch(m.omset, tgtOms, m.oa, tgtOa, m.ec, tgtEc, m.carton, tgtCtn)
-            val hasTgt = tgtOms > 0.0 || tgtOa > 0 || tgtEc > 0.0 || tgtCtn > 0.0 || nr.targetRepeatOrder > 0
+            val hasTgt = tgtOms > 0.0 || tgtOa > 0 || tgtEc > 0.0 || tgtCtn > 0.0 || tgtRo > 0
             val unsold = findUnsoldSkusForRule(nr.divisi, nr.subbrands, nr.products, productMasterList, soldPcodes, soldNames, coverage)
-            val roText = if (nr.targetRepeatOrder > 0) "RO ${m.repeatOrder}/${nr.targetRepeatOrder}" else "RO ${m.repeatOrder}"
+            val roText = if (tgtRo > 0) "RO ${m.repeatOrder}/$tgtRo" else "RO ${m.repeatOrder}"
             programEvals.add(
                 SalesmanProgramEvalRow(
                     category = SalesmanProgramCategory.NPL,
@@ -1093,11 +1110,12 @@ object SalesmanIntelligenceEngine {
             val matched = filterRowsForProductRule(smScopedRows, pr.divisi, pr.subbrands, pr.products)
             val m = computeProgramMetrics(matched)
             val linked = linkedByKey["${LinkedSettingCategory.PROGRAM_BERJALAN.key}|${pr.id}"]
-            val tgtOms = linked?.first ?: 0.0
-            val tgtOa = linked?.second?.first?.roundToInt() ?: 0
-            val tgtEc = linked?.second?.second ?: 0.0
-            val ach = computeCombinedProgramAch(m.omset, tgtOms, m.oa, tgtOa, m.ec, tgtEc, m.carton, 0.0)
-            val hasTgt = tgtOms > 0.0 || tgtOa > 0 || tgtEc > 0.0
+            val tgtOms = linked?.targetOmset ?: 0.0
+            val tgtOa = linked?.targetOa?.roundToInt() ?: 0
+            val tgtEc = linked?.targetEc ?: 0.0
+            val tgtCtn = linked?.targetCarton ?: 0.0
+            val ach = computeCombinedProgramAch(m.omset, tgtOms, m.oa, tgtOa, m.ec, tgtEc, m.carton, tgtCtn)
+            val hasTgt = tgtOms > 0.0 || tgtOa > 0 || tgtEc > 0.0 || tgtCtn > 0.0
             programEvals.add(
                 SalesmanProgramEvalRow(
                     category = SalesmanProgramCategory.PROGRAM_BERJALAN,
@@ -1113,6 +1131,49 @@ object SalesmanIntelligenceEngine {
                     targetEc = tgtEc,
                     actualCarton = m.carton,
                     extraSummary = "${m.oa} OA ikut · ${M245Formatters.fmtDec1(m.carton)} Ktn",
+                    achPct = ach,
+                    hasTarget = hasTgt,
+                    paceStatus = classifyPaceStatus(hasTgt, ach, hkCtx.hkPacePct, null)
+                )
+            )
+        }
+
+        // 3e. KPI Dinamis (Studio KPI — single source of truth via Target Setting)
+        for (dr in ruleSet.activeDynamicKpiRules) {
+            if (!dr.showInSalesmanIntel) continue
+            if (dr.salesman.isNotBlank() && norm(dr.salesman) != smNorm) continue
+            val eval = DynamicKpiRuleEngine.evaluateRule(
+                rule = dr,
+                allTransactions = smScopedRows,
+                masterOutlets = allMasterOutlets,
+                catalog = com.example.domain.settings.SharedCatalog(),
+                hkConfig = hkConfig,
+                activeTargetRules = matchedTargets,
+                overrideSalesman = row.salesman
+            )
+            val hasTgt = eval.targetValue > 0.0
+            val ach = if (hasTgt) eval.achievement.pct else eval.overallPct
+            val actualTxt = DynamicKpiRuleEngine.formatMetricValue(dr.primaryMetric, eval.actualValue)
+            val targetTxt = if (hasTgt) " / ${DynamicKpiRuleEngine.formatMetricValue(dr.primaryMetric, eval.targetValue)}" else ""
+            val qualifyTxt = "${eval.qualifiedOutletsCount}/${eval.baseOutletCount} toko lulus"
+            programEvals.add(
+                SalesmanProgramEvalRow(
+                    category = SalesmanProgramCategory.DYNAMIC_KPI,
+                    ruleId = dr.id,
+                    ruleName = dr.name.ifBlank { "KPI Dinamis" },
+                    actualOmset = eval.actualOmset,
+                    targetOmset = if (dr.primaryMetric == DynamicKpiMetric.OMSET_RP) eval.targetValue else 0.0,
+                    gapOmset = if (dr.primaryMetric == DynamicKpiMetric.OMSET_RP && hasTgt) eval.actualOmset - eval.targetValue else 0.0,
+                    actualOa = eval.actualOa,
+                    targetOa = if (dr.primaryMetric == DynamicKpiMetric.OA || dr.primaryMetric == DynamicKpiMetric.QUALIFIED_OUTLETS) eval.targetValue.roundToInt() else 0,
+                    gapOa = if ((dr.primaryMetric == DynamicKpiMetric.OA || dr.primaryMetric == DynamicKpiMetric.QUALIFIED_OUTLETS) && hasTgt) {
+                        eval.actualValue.roundToInt() - eval.targetValue.roundToInt()
+                    } else 0,
+                    actualEc = eval.actualEc,
+                    targetEc = if (dr.primaryMetric == DynamicKpiMetric.EC) eval.targetValue else 0.0,
+                    actualCarton = eval.actualCarton,
+                    targetCarton = if (dr.primaryMetric == DynamicKpiMetric.CARTON) eval.targetValue else 0.0,
+                    extraSummary = "${dr.primaryMetric.label}: $actualTxt$targetTxt · $qualifyTxt",
                     achPct = ach,
                     hasTarget = hasTgt,
                     paceStatus = classifyPaceStatus(hasTgt, ach, hkCtx.hkPacePct, null)

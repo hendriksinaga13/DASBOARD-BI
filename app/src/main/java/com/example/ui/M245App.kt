@@ -96,6 +96,7 @@ import com.example.ui.components.M245NavigationDrawerSheet
 import com.example.ui.components.M245TableScreenSkeleton
 import com.example.ui.components.MonthPickerDialog
 import com.example.ui.components.OutletProfileSheet
+import com.example.ui.components.QuickMonthPillStrip
 import com.example.ui.components.RayonAuditSheet
 import com.example.ui.components.SalesmanProfileDetailSheet
 import com.example.ui.components.SalesmanReportSheet
@@ -105,6 +106,7 @@ import com.example.ui.components.StockCardFormSheet
 import com.example.ui.screens.CompetitorSurveyScreen
 import com.example.ui.screens.DailyActivityScreen
 import com.example.ui.screens.DataScreen
+import com.example.ui.screens.DynamicKpiSettingScreen
 import com.example.ui.screens.ExecutiveDashboardScreen
 import com.example.ui.screens.FocusProductSettingScreen
 import com.example.ui.screens.IncentiveSettingScreen
@@ -176,6 +178,20 @@ fun M245App(
                     "text/tab-separated-values",
                     "*/*"
                 )
+            )
+        }
+    }
+
+    val dynamicKpiJsonImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        settingsViewModel.importDynamicKpiTemplateJson(uri)
+    }
+
+    val openDynamicKpiJsonImportPicker = remember(dynamicKpiJsonImportLauncher) {
+        {
+            dynamicKpiJsonImportLauncher.launch(
+                arrayOf("application/json", "text/plain", "*/*")
             )
         }
     }
@@ -314,6 +330,14 @@ fun M245App(
     val activePresetName = remember(uiState.filterPresets, uiState.activePresetId) {
         uiState.filterPresets.firstOrNull { it.id == uiState.activePresetId }?.name
     }
+    val showQuickMonthStrip = uiState.computed.allMonths.isNotEmpty() &&
+        uiState.activeTab in setOf(
+            AppTab.OVERVIEW,
+            AppTab.OUTLET,
+            AppTab.SALESMAN,
+            AppTab.PRODUK,
+            AppTab.INSIGHT
+        )
     val showActiveFilterStrip = uiState.activeTab != AppTab.PENGATURAN &&
         uiState.activeTab != AppTab.DATA &&
         uiState.activeTab != AppTab.DAILY_ACTIVITY &&
@@ -322,7 +346,8 @@ fun M245App(
             uiState.filterState.activeFilterCount > 0 ||
                 (currentLocalFilter?.activeCount ?: 0) > 0 ||
                 (
-                    uiState.computed.allMonths.size > 1 &&
+                    !showQuickMonthStrip &&
+                        uiState.computed.allMonths.size > 1 &&
                         uiState.filterState.activeMonths.isNotEmpty() &&
                         uiState.filterState.activeMonths.size < uiState.computed.allMonths.size
                     )
@@ -394,6 +419,14 @@ fun M245App(
                             onOpenMonthPicker = { viewModel.setShowMonthPicker(true) },
                             onToggleFilter = { viewModel.setFilterSheetVisible(true) }
                         )
+                        if (showQuickMonthStrip) {
+                            QuickMonthPillStrip(
+                                allMonths = uiState.computed.allMonths,
+                                activeMonths = uiState.filterState.activeMonths,
+                                onToggleMonth = viewModel::toggleActiveMonth,
+                                onToggleAllMonths = viewModel::toggleAllActiveMonths
+                            )
+                        }
                         if (uiState.isComputing) {
                             LinearProgressIndicator(
                                 modifier = Modifier
@@ -521,6 +554,7 @@ fun M245App(
                                 onSortByChange = viewModel::setOutletSortBy,
                                 onHealthFilterChange = viewModel::setOutletHealthFilter,
                                 onMissionFilterChange = viewModel::setOutletMissionFilter,
+                                onCustomMissionRuleChange = viewModel::setSelectedCustomMissionRule,
                                 onSearchQueryChange = viewModel::setOutletSearchQuery,
                                 onTogglePriority = viewModel::toggleOutletPriority,
                                 onShareMissionImages = viewModel::shareOutletMissionImages,
@@ -587,6 +621,22 @@ fun M245App(
 
                         AppTab.PENGATURAN -> {
                             when (settingsState.activeModule) {
+                                SettingModule.DYNAMIC_KPI -> DynamicKpiSettingScreen(
+                                    settingsState = settingsState,
+                                    onBack = { settingsViewModel.openModule(null) },
+                                    onStartCreate = settingsViewModel::startCreateDynamicKpiRule,
+                                    onStartEdit = settingsViewModel::startEditDynamicKpiRule,
+                                    onDuplicate = settingsViewModel::duplicateDynamicKpiRule,
+                                    onCancelEdit = settingsViewModel::cancelDynamicKpiRuleEdit,
+                                    onUpdateDraft = settingsViewModel::updateEditingDynamicKpiRule,
+                                    onSaveDraft = settingsViewModel::saveEditingDynamicKpiRule,
+                                    onToggleActive = settingsViewModel::toggleDynamicKpiRuleActive,
+                                    onDeleteRule = settingsViewModel::deleteDynamicKpiRule,
+                                    onExportTemplateJson = settingsViewModel::exportDynamicKpiTemplateJson,
+                                    onImportTemplateJson = openDynamicKpiJsonImportPicker,
+                                    onOpenTargetSetting = { settingsViewModel.openModule(SettingModule.TARGET) }
+                                )
+
                                 SettingModule.TARGET -> TargetSettingScreen(
                                     settingsState = settingsState,
                                     onBack = { settingsViewModel.openModule(null) },
@@ -627,7 +677,8 @@ fun M245App(
                                     onSaveDraft = settingsViewModel::saveEditingNplRule,
                                     onToggleActive = settingsViewModel::toggleNplRuleActive,
                                     onDeleteRule = settingsViewModel::deleteNplRule,
-                                    onExportConfigCsv = settingsViewModel::exportNplConfigCsv
+                                    onExportConfigCsv = settingsViewModel::exportNplConfigCsv,
+                                    onOpenTargetSetting = { settingsViewModel.openModule(SettingModule.TARGET) }
                                 )
 
                                 SettingModule.MUST_HAVE -> MustHaveSettingScreen(
@@ -653,7 +704,8 @@ fun M245App(
                                     onSaveDraft = settingsViewModel::saveEditingFocusRule,
                                     onToggleActive = settingsViewModel::toggleFocusRuleActive,
                                     onDeleteRule = settingsViewModel::deleteFocusRule,
-                                    onExportConfigCsv = settingsViewModel::exportFocusConfigCsv
+                                    onExportConfigCsv = settingsViewModel::exportFocusConfigCsv,
+                                    onOpenTargetSetting = { settingsViewModel.openModule(SettingModule.TARGET) }
                                 )
 
                                 SettingModule.PROGRAM_BERJALAN -> ProgramSettingScreen(

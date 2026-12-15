@@ -1,6 +1,9 @@
 package com.example.domain
 
 import com.example.data.local.TransactionEntity
+import com.example.domain.settings.DynamicKpiAccent
+import com.example.domain.settings.DynamicKpiRule
+import com.example.domain.settings.DynamicKpiRuleEngine
 import com.example.domain.settings.FocusProductRule
 import com.example.domain.settings.MustHaveRule
 import com.example.domain.settings.NplRule
@@ -78,34 +81,63 @@ data class OutletMissionPillarStatus(
 }
 
 /**
- * Bundel lengkap 4 pilar misi eksekusi lapangan + Insight kombo otomatis untuk satu outlet:
+ * Pilar misi kustom hasil konfigurasi Studio KPI Dinamis untuk satu outlet.
+ */
+data class OutletDynamicMissionPillar(
+    val ruleId: String,
+    val title: String,
+    val badge: String = "KPI",
+    val accentToken: DynamicKpiAccent = DynamicKpiAccent.PRIMARY,
+    val status: OutletMissionPillarStatus = OutletMissionPillarStatus()
+)
+
+/**
+ * Bundel lengkap 4 pilar misi bawaan + pilar KPI Dinamis kustom + Insight kombo otomatis untuk satu outlet:
  * 1. PRODUK FOKUS (berbasis nama aturan FocusProductRule, berlaku untuk semua Tipe Outlet)
  * 2. NPL (berbasis nama aturan NplRule + minCartonPerOutlet, berlaku untuk semua Tipe Outlet)
  * 3. PROGRAM BERJALAN (berbasis nama aturan PromoProgramRule, mengikuti Tipe Outlet & Channel)
  * 4. MUST HAVE SKU (berbasis nama slot MustHaveSlot + minValue/unit, mengikuti Tipe Outlet & Channel)
+ * 5+. KPI DINAMIS (berbasis aturan visual dari Studio KPI Dinamis)
  */
 data class OutletMissionSummary(
     val mustHave: OutletMissionPillarStatus = OutletMissionPillarStatus(),
     val focus: OutletMissionPillarStatus = OutletMissionPillarStatus(),
     val npl: OutletMissionPillarStatus = OutletMissionPillarStatus(),
     val program: OutletMissionPillarStatus = OutletMissionPillarStatus(),
+    val customPillars: List<OutletDynamicMissionPillar> = emptyList(),
     val actionInsight: String = "",
     val comboPillarCount: Int = 0
 ) {
     val hasAnyApplicable: Boolean
-        get() = focus.isApplicable || npl.isApplicable || program.isApplicable || mustHave.isApplicable
+        get() = focus.isApplicable ||
+            npl.isApplicable ||
+            program.isApplicable ||
+            mustHave.isApplicable ||
+            customPillars.any { it.status.isApplicable }
 
     val totalItems: Int
-        get() = focus.totalCount + npl.totalCount + program.totalCount + mustHave.totalCount
+        get() = focus.totalCount +
+            npl.totalCount +
+            program.totalCount +
+            mustHave.totalCount +
+            customPillars.sumOf { it.status.totalCount }
 
     val totalFulfilled: Int
-        get() = focus.fulfilledCount + npl.fulfilledCount + program.fulfilledCount + mustHave.fulfilledCount
+        get() = focus.fulfilledCount +
+            npl.fulfilledCount +
+            program.fulfilledCount +
+            mustHave.fulfilledCount +
+            customPillars.sumOf { it.status.fulfilledCount }
 
     val totalMissing: Int
         get() = (totalItems - totalFulfilled).coerceAtLeast(0)
 
     val hasPendingMission: Boolean
-        get() = focus.hasGap || npl.hasGap || program.hasGap || mustHave.hasGap
+        get() = focus.hasGap ||
+            npl.hasGap ||
+            program.hasGap ||
+            mustHave.hasGap ||
+            customPillars.any { it.status.hasGap }
 
     val completionPct: Double
         get() = if (totalItems > 0) (totalFulfilled.toDouble() / totalItems.toDouble()) * 100.0 else 100.0
@@ -117,6 +149,11 @@ data class OutletMissionSummary(
         OutletMissionFilter.NPL_GAP -> npl.hasGap
         OutletMissionFilter.PROGRAM_GAP -> program.hasGap
         OutletMissionFilter.MHS_GAP -> mustHave.hasGap
+    }
+
+    fun matchesCustomRuleGap(ruleId: String?): Boolean {
+        if (ruleId.isNullOrBlank()) return true
+        return customPillars.any { it.ruleId == ruleId && it.status.hasGap }
     }
 
     companion object {
@@ -140,8 +177,9 @@ data class OutletMissionSummary(
 object OutletMissionEngine {
 
     private enum class MissionPillarKind(val displayName: String, val priorityWeight: Int) {
-        FOCUS("Produk Fokus", 4),
-        NPL("NPL", 3),
+        FOCUS("Produk Fokus", 5),
+        NPL("NPL", 4),
+        DYNAMIC("KPI Dinamis", 3),
         PROGRAM("Program Berjalan", 2),
         MUST_HAVE("Must Have SKU", 1)
     }
@@ -187,8 +225,9 @@ object OutletMissionEngine {
         val activeNpl = commercialRules.activeNplRules
         val activePromo = commercialRules.activePromoRules
         val activeMustHave = commercialRules.activeMustHaveRules.filter { it.slots.isNotEmpty() }
+        val activeDynamic = commercialRules.activeDynamicKpiRules.filter { it.showInOutletMission }
 
-        if (activeFocus.isEmpty() && activeNpl.isEmpty() && activePromo.isEmpty() && activeMustHave.isEmpty()) {
+        if (activeFocus.isEmpty() && activeNpl.isEmpty() && activePromo.isEmpty() && activeMustHave.isEmpty() && activeDynamic.isEmpty()) {
             return emptyMap()
         }
 
@@ -312,6 +351,31 @@ object OutletMissionEngine {
             )
         }
 
+        // 5. KPI Dinamis (Studio KPI): tiap aturan aktif dengan showInOutletMission = true menjadi 1 pilar mandiri
+        val normDynamic = activeDynamic.map { rule ->
+            val ruleLabel = cleanRuleDisplayName(
+                ruleName = rule.name,
+                subbrands = rule.subbrands,
+                products = rule.products,
+                divisi = rule.divisi,
+                fallback = "KPI Dinamis"
+            )
+            val pitchLabel = extractPitchLabel(ruleLabel, rule.subbrands, rule.products)
+            PreparedDynamicKpiRule(
+                rule = rule,
+                label = ruleLabel,
+                pitchLabel = pitchLabel,
+                salesmanNorm = norm(rule.salesman),
+                channelsNorm = normSet(rule.channels),
+                typesNorm = normSet(rule.outletTypes),
+                divisiNorm = normSet(rule.divisi),
+                subbrandsNorm = normSet(rule.subbrands),
+                productsNorm = normSet(rule.products),
+                displayKeywords = extractKeywords(ruleLabel, rule.subbrands),
+                useRuleDates = shouldUseRuleDateWindow(rule.startDate, rule.endDate, minFilteredDay, maxFilteredDay)
+            )
+        }
+
         val result = HashMap<String, OutletMissionSummary>(outlets.size)
 
         for (outlet in outlets) {
@@ -349,12 +413,21 @@ object OutletMissionEngine {
                 outletAllTx = outletAllTx,
                 outletFilteredTx = outletFilteredTx
             )
+            val customPillars = evaluateDynamicKpis(
+                rules = normDynamic,
+                smNorm = smNorm,
+                chNorm = chNorm,
+                tpNorm = tpNorm,
+                outletAllTx = outletAllTx,
+                outletFilteredTx = outletFilteredTx
+            )
 
             val baseSummary = OutletMissionSummary(
                 mustHave = mhsStatus,
                 focus = focusStatus,
                 npl = nplStatus,
-                program = promoStatus
+                program = promoStatus,
+                customPillars = customPillars
             )
             val (insightText, comboCount) = synthesizeInsight(baseSummary, outlet.gapOms)
             result[outlet.key] = baseSummary.copy(
@@ -393,6 +466,9 @@ object OutletMissionEngine {
         collectPendingEntries(MissionPillarKind.NPL, summary.npl, entries)
         collectPendingEntries(MissionPillarKind.PROGRAM, summary.program, entries)
         collectPendingEntries(MissionPillarKind.MUST_HAVE, summary.mustHave, entries)
+        for (custom in summary.customPillars) {
+            collectPendingEntries(MissionPillarKind.DYNAMIC, custom.status, entries)
+        }
 
         if (entries.isEmpty()) return "" to 0
 
@@ -712,6 +788,78 @@ object OutletMissionEngine {
         )
     }
 
+    private fun evaluateDynamicKpis(
+        rules: List<PreparedDynamicKpiRule>,
+        smNorm: String,
+        chNorm: String,
+        tpNorm: String,
+        outletAllTx: List<TransactionEntity>,
+        outletFilteredTx: List<TransactionEntity>
+    ): List<OutletDynamicMissionPillar> {
+        if (rules.isEmpty()) return emptyList()
+        val out = ArrayList<OutletDynamicMissionPillar>()
+        for (prepared in rules) {
+            val smOk = prepared.salesmanNorm.isEmpty() || prepared.salesmanNorm == smNorm
+            val chOk = prepared.channelsNorm.isEmpty() || (chNorm.isNotEmpty() && chNorm in prepared.channelsNorm)
+            val tpOk = prepared.typesNorm.isEmpty() || (tpNorm.isNotEmpty() && tpNorm in prepared.typesNorm)
+            if (!smOk || !chOk || !tpOk) continue
+
+            val txs = selectTxWindow(
+                allTx = outletAllTx,
+                filteredTx = outletFilteredTx,
+                startDate = prepared.rule.startDate,
+                endDate = prepared.rule.endDate,
+                useRuleDates = prepared.useRuleDates
+            ).filter { tx ->
+                matchesScope(tx, prepared.divisiNorm, prepared.subbrandsNorm, prepared.productsNorm)
+            }
+
+            val check = DynamicKpiRuleEngine.evaluateOutletRows(prepared.rule, txs)
+            val status = if (check.passed) {
+                OutletMissionPillarStatus(
+                    fulfilledCount = 1,
+                    totalCount = 1,
+                    missingLabels = emptyList(),
+                    fulfilledLabels = listOf(prepared.label),
+                    missingItems = emptyList()
+                )
+            } else {
+                val gapTxt = prepared.rule.outletQualifyRule.formatGap(check.actualMetricValue)
+                val missLabel = if (gapTxt.isNotBlank() && check.actualMetricValue > 0.0) {
+                    "${prepared.label} (-$gapTxt)"
+                } else {
+                    "${prepared.label} (${prepared.rule.outletQualifyRule.formatCondition()})"
+                }
+                OutletMissionPillarStatus(
+                    fulfilledCount = 0,
+                    totalCount = 1,
+                    missingLabels = listOf(missLabel),
+                    fulfilledLabels = emptyList(),
+                    missingItems = listOf(
+                        OutletMissionMissingItem(
+                            label = prepared.label,
+                            pitchLabel = prepared.pitchLabel,
+                            productsNorm = prepared.productsNorm,
+                            subbrandsNorm = prepared.subbrandsNorm,
+                            divisiNorm = prepared.divisiNorm,
+                            displayKeywords = prepared.displayKeywords
+                        )
+                    )
+                )
+            }
+            out.add(
+                OutletDynamicMissionPillar(
+                    ruleId = prepared.rule.id,
+                    title = prepared.label,
+                    badge = prepared.rule.cleanBadge,
+                    accentToken = prepared.rule.accentToken,
+                    status = status
+                )
+            )
+        }
+        return out
+    }
+
     private fun cleanRuleDisplayName(
         ruleName: String,
         subbrands: Set<String>,
@@ -958,6 +1106,20 @@ object OutletMissionEngine {
         val productsNorm: Set<String>,
         val displayKeywords: Set<String>,
         val sortedStrata: List<com.example.domain.settings.PromoStrataTier>,
+        val useRuleDates: Boolean
+    )
+
+    private data class PreparedDynamicKpiRule(
+        val rule: DynamicKpiRule,
+        val label: String,
+        val pitchLabel: String,
+        val salesmanNorm: String,
+        val channelsNorm: Set<String>,
+        val typesNorm: Set<String>,
+        val divisiNorm: Set<String>,
+        val subbrandsNorm: Set<String>,
+        val productsNorm: Set<String>,
+        val displayKeywords: Set<String>,
         val useRuleDates: Boolean
     )
 }

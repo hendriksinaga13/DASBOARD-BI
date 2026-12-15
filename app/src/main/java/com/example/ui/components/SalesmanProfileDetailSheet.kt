@@ -968,6 +968,7 @@ private fun ProgramEvalDetailCard(prog: SalesmanProgramEvalRow) {
         SalesmanProgramCategory.NPL -> bi.infoContainer to bi.info
         SalesmanProgramCategory.MUST_HAVE -> MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer
         SalesmanProgramCategory.PROGRAM_BERJALAN -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
+        SalesmanProgramCategory.DYNAMIC_KPI -> bi.warningContainer to bi.warning
     }
 
     Surface(

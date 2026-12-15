@@ -67,22 +67,42 @@ import com.example.domain.M245Formatters
 import com.example.domain.OutletFollowUpShareFormatter
 import com.example.domain.OutletFollowUpStatus
 import com.example.domain.OutletHealthFilter
+import com.example.domain.OutletMissionFilter
+import com.example.domain.OutletMissionPosterRenderer
 import com.example.domain.OutletMonitoringRow
 import com.example.domain.OutletProfileDetail
 import com.example.domain.OutletSortBy
 import com.example.domain.OutletTab
 import com.example.domain.OutletViewMode
+import com.example.domain.ProductContributionRow
+import com.example.domain.ProductIntelligenceEngine
+import com.example.domain.ProductProgramRuleSet
+import com.example.domain.ProductQuickFilter
+import com.example.domain.ProductSortBy
+import com.example.domain.ProductTab
+import com.example.domain.ProductViewMode
 import com.example.domain.PvmDim
 import com.example.domain.RayonNormalizationEngine
+import com.example.domain.SalesmanBriefingMode
 import com.example.domain.SalesmanChartType
+import com.example.domain.SalesmanCommercialRuleSet
+import com.example.domain.SalesmanDivisionCoverage
+import com.example.domain.SalesmanIntelligenceEngine
+import com.example.domain.SalesmanPerformanceRow
+import com.example.domain.SalesmanProfileDetail
+import com.example.domain.SalesmanQuickFilter
 import com.example.domain.SalesmanReportBuilder
 import com.example.domain.SalesmanReportConfig
 import com.example.domain.SalesmanReportPayload
 import com.example.domain.SalesmanReportRenderers
+import com.example.domain.SalesmanSortCol
+import com.example.domain.SalesmanTab
+import com.example.domain.SalesmanTeamSummaryRow
 import com.example.domain.ShareReportBuilder
 import com.example.domain.ShareReportConfig
 import com.example.domain.ShareReportFormat
 import com.example.domain.ShareReportRenderers
+import com.example.domain.SkuProfileDetail
 import com.example.domain.StockCardEngine
 import com.example.domain.StockCardItem
 import com.example.domain.StockCardPrefill
@@ -92,7 +112,13 @@ import com.example.domain.TrendMetric
 import com.example.domain.TrendMode
 import com.example.domain.UnifiedFilterEngine
 import com.example.domain.settings.ExecutiveDashboardSummary
+import com.example.domain.settings.FocusProductRuleEngine
 import com.example.domain.settings.HkCalendarEngine
+import com.example.domain.settings.IncentiveRuleEngine
+import com.example.domain.settings.MustHaveRuleEngine
+import com.example.domain.settings.NplRuleEngine
+import com.example.domain.settings.PromoProgramRuleEngine
+import com.example.domain.settings.TargetRuleEngine
 import java.util.Locale
 import kotlin.math.max
 import kotlin.math.roundToLong
@@ -127,6 +153,8 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
     private var lastAppliedDatasetVersion: Long = -1L
     private var canonicalRayonByKey: Map<String, String> = emptyMap()
     private var cachedExecutiveSummary: ExecutiveDashboardSummary = ExecutiveDashboardSummary()
+    private var cachedCommercialRuleSet: SalesmanCommercialRuleSet = SalesmanCommercialRuleSet()
+    private var commercialRulesVersion: Long = 0L
     private var computeJob: Job? = null
     private var insightJob: Job? = null
     private var persistLastFilterJob: Job? = null
@@ -272,7 +300,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                         .toSet()
                     val nextActiveMonths = when {
                         validActiveMonths.isNotEmpty() -> validActiveMonths
-                        allMonths.isNotEmpty() -> allMonths.toSet()
+                        allMonths.isNotEmpty() -> setOf(allMonths.last())
                         else -> emptySet()
                     }
                     val scopedSurveys = UnifiedFilterEngine.filterSurveys(normSurveys, baseFilter)
@@ -306,7 +334,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
             }
         }
 
-        // 3. Decoupled HK & setting configs observer (only recalculates active tab if HK changed)
+        // 3. Decoupled HK & commercial setting configs observer
         viewModelScope.launch {
             repository.settingConfigsFlow.collectLatest { configs ->
                 val hkConfig = HkCalendarEngine.fromEntities(configs)
@@ -316,6 +344,48 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                 )
                 val effectiveHk = max(1, monthHkSummary.workingDays)
                 val hkChanged = _uiState.value.workingDaysHk != effectiveHk
+
+                val parsedRuleSet = withContext(Dispatchers.Default) {
+                    SalesmanCommercialRuleSet(
+                        targetRules = configs
+                            .filter { TargetRuleEngine.isTargetRuleEntity(it) }
+                            .mapNotNull { TargetRuleEngine.fromEntity(it) }
+                            .sortedByDescending { it.updatedAt },
+                        incentiveRules = configs
+                            .filter { IncentiveRuleEngine.isIncentiveRuleEntity(it) }
+                            .mapNotNull { IncentiveRuleEngine.fromEntity(it) }
+                            .sortedByDescending { it.updatedAt },
+                        focusRules = configs
+                            .filter { FocusProductRuleEngine.isFocusRuleEntity(it) }
+                            .mapNotNull { FocusProductRuleEngine.fromEntity(it) }
+                            .sortedByDescending { it.updatedAt },
+                        nplRules = configs
+                            .filter { NplRuleEngine.isNplRuleEntity(it) }
+                            .mapNotNull { NplRuleEngine.fromEntity(it) }
+                            .sortedByDescending { it.updatedAt },
+                        mustHaveRules = configs
+                            .filter { MustHaveRuleEngine.isMustHaveRuleEntity(it) }
+                            .mapNotNull { MustHaveRuleEngine.fromEntity(it) }
+                            .sortedByDescending { it.updatedAt },
+                        promoRules = configs
+                            .filter { PromoProgramRuleEngine.isProgramRuleEntity(it) }
+                            .mapNotNull { PromoProgramRuleEngine.fromEntity(it) }
+                            .sortedByDescending { it.updatedAt },
+                        dynamicKpiRules = configs
+                            .filter { com.example.domain.settings.DynamicKpiRuleEngine.isDynamicKpiRuleEntity(it) }
+                            .mapNotNull { com.example.domain.settings.DynamicKpiRuleEngine.fromEntity(it) }
+                            .sortedWith(compareBy<com.example.domain.settings.DynamicKpiRule> { it.sortOrder }.thenByDescending { it.updatedAt })
+                    )
+                }
+                val rulesChanged = cachedCommercialRuleSet != parsedRuleSet
+                if (rulesChanged) {
+                    cachedCommercialRuleSet = parsedRuleSet
+                    commercialRulesVersion++
+                    outletSliceCache.clear()
+                    salesmanSliceCache.clear()
+                    productSliceCache.clear()
+                }
+
                 _uiState.update {
                     it.copy(
                         hkConfig = hkConfig,
@@ -323,7 +393,14 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                         currentMonthHkSummary = monthHkSummary
                     )
                 }
-                if (hkChanged && cachedTransactions.isNotEmpty() && _uiState.value.activeTab == AppTab.OUTLET) {
+                val activeTabNow = _uiState.value.activeTab
+                val shouldRecompute = (hkChanged || rulesChanged) &&
+                    (cachedTransactions.isNotEmpty() || cachedMasterOutlets.isNotEmpty()) &&
+                    (activeTabNow == AppTab.OUTLET ||
+                        activeTabNow == AppTab.SALESMAN ||
+                        activeTabNow == AppTab.PRODUK ||
+                        activeTabNow == AppTab.INSIGHT)
+                if (shouldRecompute) {
                     recomputeDashboard()
                 }
             }
@@ -362,7 +439,19 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
 
         viewModelScope.launch {
             repository.productMasterFlow.collectLatest { products ->
+                val changed = _uiState.value.productMasterList != products
                 _uiState.update { it.copy(productMasterList = products) }
+                if (changed) {
+                    productSliceCache.clear()
+                    salesmanSliceCache.clear()
+                    outletSliceCache.clear()
+                    val tab = _uiState.value.activeTab
+                    if ((cachedTransactions.isNotEmpty() || cachedMasterOutlets.isNotEmpty()) &&
+                        (tab == AppTab.PRODUK || tab == AppTab.SALESMAN || tab == AppTab.OUTLET)
+                    ) {
+                        recomputeDashboard()
+                    }
+                }
             }
         }
 
@@ -446,6 +535,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             repository.topRecentSkusFlow.collectLatest { skus ->
                 cachedTopRecentSkus = skus
+                _uiState.update { it.copy(skuRecencyCatalog = skus) }
             }
         }
 
@@ -565,6 +655,8 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         salesmanKpi = slice.salesmanKpi,
         salesmanBenchmark = slice.salesmanBenchmark,
         salesmanTable = slice.salesmanTable,
+        salesmanTeamSummaries = slice.salesmanTeamSummaries,
+        salesmanPortfolioKpi = slice.salesmanPortfolioKpi,
         activeSalesmanCount = slice.activeSalesmanCount
     )
 
@@ -575,6 +667,10 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         productKpi = slice.productKpi,
         productBenchmark = slice.productBenchmark,
         productTable = slice.productTable,
+        productDivisionSummaries = slice.productDivisionSummaries,
+        productSubbrandSummaries = slice.productSubbrandSummaries,
+        zeroSalesProducts = slice.zeroSalesProducts,
+        productPortfolioKpi = slice.productPortfolioKpi,
         activeSkuCount = slice.activeSkuCount,
         activeSubbrandCount = slice.activeSubbrandCount
     )
@@ -591,6 +687,12 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         notYetOutletsRaw = slice.notYetOutletsRaw
     )
 
+    private fun currentProductProgramRuleSet(): ProductProgramRuleSet = ProductProgramRuleSet(
+        focusRules = cachedCommercialRuleSet.focusRules,
+        nplRules = cachedCommercialRuleSet.nplRules,
+        mustHaveRules = cachedCommercialRuleSet.mustHaveRules
+    )
+
     private fun computeCompleteComputedData(
         state: DashboardUiState,
         datasetVersion: Long,
@@ -604,25 +706,47 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         val outLocal = state.localFilters[FilterScope.OUTLET] ?: LocalFilterState()
         val smLocal = state.localFilters[FilterScope.SALESMAN] ?: LocalFilterState()
         val prodLocal = state.localFilters[FilterScope.PRODUK] ?: LocalFilterState()
+        val rulesVer = commercialRulesVersion
+        val pmCount = state.productMasterList.size
 
         val ovKey = OverviewCacheKey(datasetVersion, state.filterState, ovLocal, state.pvmDim, state.trendMode, state.trendMetric)
         val ovSlice = overviewSliceCache[ovKey] ?: M245AnalyticsEngine.computeOverviewSlice(
             base, txs, outlets, state.filterState, ovLocal, state.pvmDim, state.trendMode, state.trendMetric
         ).also { overviewSliceCache.putBounded(ovKey, it) }
 
-        val smKey = SalesmanCacheKey(datasetVersion, state.filterState, smLocal)
+        val smKey = SalesmanCacheKey(datasetVersion, state.filterState, smLocal, state.workingDaysHk, rulesVer, pmCount)
         val smSlice = salesmanSliceCache[smKey] ?: M245AnalyticsEngine.computeSalesmanSlice(
-            base, txs, outlets, state.filterState, smLocal
+            base = base,
+            allRows = txs,
+            allMasterOutlets = outlets,
+            filterState = state.filterState,
+            salesmanLocal = smLocal,
+            productMasterList = state.productMasterList,
+            commercialRules = cachedCommercialRuleSet,
+            workingDaysHk = state.workingDaysHk,
+            hkConfig = state.hkConfig
         ).also { salesmanSliceCache.putBounded(smKey, it) }
 
-        val prodKey = ProductCacheKey(datasetVersion, state.filterState, prodLocal)
+        val prodKey = ProductCacheKey(datasetVersion, state.filterState, prodLocal, rulesVer, pmCount)
         val prodSlice = productSliceCache[prodKey] ?: M245AnalyticsEngine.computeProductSlice(
-            base, txs, state.filterState, prodLocal
+            base = base,
+            allRows = txs,
+            filterState = state.filterState,
+            productLocal = prodLocal,
+            allMasterOutlets = outlets,
+            productMasterList = state.productMasterList,
+            programRules = currentProductProgramRuleSet()
         ).also { productSliceCache.putBounded(prodKey, it) }
 
-        val outKey = OutletCacheKey(datasetVersion, state.filterState, outLocal, state.workingDaysHk)
+        val outKey = OutletCacheKey(datasetVersion, state.filterState, outLocal, state.workingDaysHk, rulesVer, pmCount)
         val outSlice = outletSliceCache[outKey] ?: M245AnalyticsEngine.computeOutletSlice(
-            base, txs, outlets, state.filterState, outLocal, state.workingDaysHk
+            base = base,
+            allRows = txs,
+            allMasterOutlets = outlets,
+            filterState = state.filterState,
+            outletLocal = outLocal,
+            workingDaysHk = state.workingDaysHk,
+            commercialRules = cachedCommercialRuleSet
         ).also { outletSliceCache.putBounded(outKey, it) }
 
         var data = applyBaseToComputed(state.computed, base)
@@ -643,6 +767,8 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         val surveys = cachedNormalizedSurveys
         val targetTab = snapshotState.activeTab
         val targetSubTab = snapshotState.homeSubTab
+        val rulesVer = commercialRulesVersion
+        val pmCount = snapshotState.productMasterList.size
 
         // Fast 0ms cache hit check when switching tabs with unchanged filter/dataset
         if (debounceMs == 0L && (txs.isNotEmpty() || outlets.isNotEmpty())) {
@@ -657,17 +783,17 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                     }
                     targetTab == AppTab.OUTLET -> {
                         val outLocal = snapshotState.localFilters[FilterScope.OUTLET] ?: LocalFilterState()
-                        val key = OutletCacheKey(datasetVersion, snapshotState.filterState, outLocal, snapshotState.workingDaysHk)
+                        val key = OutletCacheKey(datasetVersion, snapshotState.filterState, outLocal, snapshotState.workingDaysHk, rulesVer, pmCount)
                         outletSliceCache[key]?.let { applyOutletSlice(applyBaseToComputed(snapshotState.computed, cachedBase), it) }
                     }
                     targetTab == AppTab.SALESMAN -> {
                         val smLocal = snapshotState.localFilters[FilterScope.SALESMAN] ?: LocalFilterState()
-                        val key = SalesmanCacheKey(datasetVersion, snapshotState.filterState, smLocal)
+                        val key = SalesmanCacheKey(datasetVersion, snapshotState.filterState, smLocal, snapshotState.workingDaysHk, rulesVer, pmCount)
                         salesmanSliceCache[key]?.let { applySalesmanSlice(applyBaseToComputed(snapshotState.computed, cachedBase), it) }
                     }
                     targetTab == AppTab.PRODUK -> {
                         val prodLocal = snapshotState.localFilters[FilterScope.PRODUK] ?: LocalFilterState()
-                        val key = ProductCacheKey(datasetVersion, snapshotState.filterState, prodLocal)
+                        val key = ProductCacheKey(datasetVersion, snapshotState.filterState, prodLocal, rulesVer, pmCount)
                         productSliceCache[key]?.let { applyProductSlice(applyBaseToComputed(snapshotState.computed, cachedBase), it) }
                     }
                     else -> null
@@ -745,37 +871,45 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                     }
                     activeTabNow == AppTab.OUTLET -> {
                         val outLocal = currentState.localFilters[FilterScope.OUTLET] ?: LocalFilterState()
-                        val key = OutletCacheKey(datasetVersion, currentState.filterState, outLocal, currentState.workingDaysHk)
+                        val key = OutletCacheKey(datasetVersion, currentState.filterState, outLocal, currentState.workingDaysHk, commercialRulesVersion, currentState.productMasterList.size)
                         val slice = outletSliceCache[key] ?: M245AnalyticsEngine.computeOutletSlice(
                             base = base,
                             allRows = txs,
                             allMasterOutlets = outlets,
                             filterState = currentState.filterState,
                             outletLocal = outLocal,
-                            workingDaysHk = currentState.workingDaysHk
+                            workingDaysHk = currentState.workingDaysHk,
+                            commercialRules = cachedCommercialRuleSet
                         ).also { outletSliceCache.putBounded(key, it) }
                         merged = applyOutletSlice(merged, slice)
                     }
                     activeTabNow == AppTab.SALESMAN -> {
                         val smLocal = currentState.localFilters[FilterScope.SALESMAN] ?: LocalFilterState()
-                        val key = SalesmanCacheKey(datasetVersion, currentState.filterState, smLocal)
+                        val key = SalesmanCacheKey(datasetVersion, currentState.filterState, smLocal, currentState.workingDaysHk, commercialRulesVersion, currentState.productMasterList.size)
                         val slice = salesmanSliceCache[key] ?: M245AnalyticsEngine.computeSalesmanSlice(
                             base = base,
                             allRows = txs,
                             allMasterOutlets = outlets,
                             filterState = currentState.filterState,
-                            salesmanLocal = smLocal
+                            salesmanLocal = smLocal,
+                            productMasterList = currentState.productMasterList,
+                            commercialRules = cachedCommercialRuleSet,
+                            workingDaysHk = currentState.workingDaysHk,
+                            hkConfig = currentState.hkConfig
                         ).also { salesmanSliceCache.putBounded(key, it) }
                         merged = applySalesmanSlice(merged, slice)
                     }
                     activeTabNow == AppTab.PRODUK -> {
                         val prodLocal = currentState.localFilters[FilterScope.PRODUK] ?: LocalFilterState()
-                        val key = ProductCacheKey(datasetVersion, currentState.filterState, prodLocal)
+                        val key = ProductCacheKey(datasetVersion, currentState.filterState, prodLocal, commercialRulesVersion, currentState.productMasterList.size)
                         val slice = productSliceCache[key] ?: M245AnalyticsEngine.computeProductSlice(
                             base = base,
                             allRows = txs,
                             filterState = currentState.filterState,
-                            productLocal = prodLocal
+                            productLocal = prodLocal,
+                            allMasterOutlets = outlets,
+                            productMasterList = currentState.productMasterList,
+                            programRules = currentProductProgramRuleSet()
                         ).also { productSliceCache.putBounded(key, it) }
                         merged = applyProductSlice(merged, slice)
                     }
@@ -1042,10 +1176,11 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun resetGlobalFiltersOnly() {
         _uiState.update { cur ->
+            val defaultMonths = cur.computed.allMonths.lastOrNull()?.let(::setOf) ?: emptySet()
             cur.copy(
-                filterState = FilterState(activeMonths = cur.computed.allMonths.toSet()),
+                filterState = FilterState(activeMonths = defaultMonths),
                 activePresetId = null,
-                snackbarMessage = "Filter Global berhasil di-reset"
+                snackbarMessage = "Filter Global berhasil di-reset ke bulan aktif terakhir (MTD)"
             )
         }
         schedulePersistLastFilter(_uiState.value.filterState)
@@ -1054,11 +1189,12 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun resetFilters() {
         _uiState.update { cur ->
+            val defaultMonths = cur.computed.allMonths.lastOrNull()?.let(::setOf) ?: emptySet()
             cur.copy(
-                filterState = FilterState(activeMonths = cur.computed.allMonths.toSet()),
+                filterState = FilterState(activeMonths = defaultMonths),
                 localFilters = emptyMap(),
                 activePresetId = null,
-                snackbarMessage = "Seluruh filter global & khusus berhasil di-reset"
+                snackbarMessage = "Seluruh filter berhasil di-reset ke bulan aktif terakhir (MTD)"
             )
         }
         schedulePersistLastFilter(_uiState.value.filterState)
@@ -1153,6 +1289,48 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                 filterState = cur.filterState.copy(activeMonths = months),
                 activePresetId = null,
                 showMonthPicker = false
+            )
+        }
+        schedulePersistLastFilter(_uiState.value.filterState)
+        recomputeDashboard()
+    }
+
+    fun toggleActiveMonth(month: String) {
+        val cur = _uiState.value
+        val current = cur.filterState.activeMonths
+        val next = if (current.contains(month)) {
+            if (current.size <= 1) {
+                _uiState.update { it.copy(snackbarMessage = "Minimal 1 bulan harus tetap aktif") }
+                return
+            }
+            current - month
+        } else {
+            current + month
+        }
+        _uiState.update { state ->
+            state.copy(
+                filterState = state.filterState.copy(activeMonths = next),
+                activePresetId = null
+            )
+        }
+        schedulePersistLastFilter(_uiState.value.filterState)
+        recomputeDashboard()
+    }
+
+    fun toggleAllActiveMonths() {
+        val cur = _uiState.value
+        val all = cur.computed.allMonths
+        if (all.isEmpty()) return
+        val allSelected = all.all { cur.filterState.activeMonths.contains(it) }
+        val next = if (allSelected) {
+            setOf(all.last())
+        } else {
+            all.toSet()
+        }
+        _uiState.update { state ->
+            state.copy(
+                filterState = state.filterState.copy(activeMonths = next),
+                activePresetId = null
             )
         }
         schedulePersistLastFilter(_uiState.value.filterState)
@@ -1555,8 +1733,297 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         _uiState.update { it.copy(outletHealthFilter = filter) }
     }
 
+    fun setOutletMissionFilter(filter: OutletMissionFilter) {
+        _uiState.update { it.copy(outletMissionFilter = filter, selectedCustomMissionRuleId = null) }
+    }
+
+    fun setSelectedCustomMissionRule(ruleId: String?) {
+        _uiState.update { cur ->
+            val nextId = if (cur.selectedCustomMissionRuleId == ruleId) null else ruleId
+            cur.copy(
+                selectedCustomMissionRuleId = nextId,
+                outletMissionFilter = if (nextId != null) OutletMissionFilter.ALL else cur.outletMissionFilter
+            )
+        }
+    }
+
     fun setOutletSearchQuery(query: String) {
         _uiState.update { it.copy(outletSearchQuery = query) }
+    }
+
+    fun shareOutletMissionImages(
+        rows: List<OutletMonitoringRow>,
+        onlyPendingMission: Boolean = false
+    ) {
+        if (_uiState.value.isSharingOutletMissionImages) return
+        val targetRows = if (onlyPendingMission) {
+            rows.filter { row ->
+                val m = row.mission
+                m.hasAnyApplicable && m.totalFulfilled < m.totalItems
+            }
+        } else {
+            rows
+        }
+        if (targetRows.isEmpty()) {
+            _uiState.update {
+                it.copy(
+                    snackbarMessage = if (onlyPendingMission) {
+                        "Semua outlet pada tampilan ini sudah tuntas misi atau belum memiliki aturan"
+                    } else {
+                        "Tidak ada outlet untuk diekspor menjadi Kartu Misi"
+                    }
+                )
+            }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSharingOutletMissionImages = true) }
+            runCatching {
+                val state = _uiState.value
+                val title = buildOutletMissionExportTitle(state, onlyPendingMission)
+                val filterSummary = buildScopeFilterSummary(state, FilterScope.OUTLET)
+                val result = withContext(Dispatchers.IO) {
+                    OutletMissionPosterRenderer.renderPages(
+                        outputDir = repository.getExportsDir(),
+                        title = title,
+                        filterSummary = filterSummary,
+                        rows = targetRows,
+                        followUps = state.outletFollowUps
+                    )
+                }
+                repository.shareExportedFiles(
+                    files = result.files,
+                    mimeType = "image/png",
+                    subject = title,
+                    chooserTitle = "Bagikan Kartu Misi Outlet HD"
+                )
+                title to result
+            }.onSuccess { (title, result) ->
+                val pageWord = if (result.pageCount > 1) "${result.pageCount} gambar HD" else "1 gambar HD"
+                _uiState.update {
+                    it.copy(
+                        isSharingOutletMissionImages = false,
+                        snackbarMessage = "$title siap dibagikan ($pageWord · ${result.outletCount} toko)"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isSharingOutletMissionImages = false,
+                        snackbarMessage = "Gagal membuat Kartu Misi HD: ${err.message ?: "error"}"
+                    )
+                }
+            }
+        }
+    }
+
+    private fun buildOutletMissionExportTitle(
+        state: DashboardUiState,
+        onlyPendingMission: Boolean
+    ): String {
+        val baseLabel = when {
+            onlyPendingMission -> "Kartu Misi Outlet Belum Tuntas"
+            state.outletHealthFilter == OutletHealthFilter.PRIORITAS -> "Kartu Misi Outlet Prioritas"
+            state.outletTab == OutletTab.BELUM -> "Kartu Misi Outlet Belum Transaksi"
+            state.outletTab == OutletTab.AKTIF -> "Kartu Misi Outlet Aktif"
+            else -> "Kartu Misi Per Outlet"
+        }
+        val customRuleLabel = state.selectedCustomMissionRuleId?.let { cid ->
+            cachedCommercialRuleSet.activeDynamicKpiRules.firstOrNull { it.id == cid }?.name
+        }
+        val missionTag = when {
+            onlyPendingMission -> ""
+            !customRuleLabel.isNullOrBlank() -> " · $customRuleLabel"
+            state.outletMissionFilter != OutletMissionFilter.ALL -> " · ${state.outletMissionFilter.label}"
+            else -> ""
+        }
+        return "$baseLabel$missionTag"
+    }
+
+    private fun buildScopeFilterSummary(state: DashboardUiState, scope: FilterScope): String {
+        val parts = mutableListOf<String>()
+        val months = state.filterState.activeMonths
+            .sortedWith { a, b -> M245AnalyticsEngine.comparePeriods(a, b) }
+        if (months.isNotEmpty()) {
+            parts.add(
+                if (months.size <= 3) months.joinToString(", ") { M245Formatters.formatMonthLabel(it) }
+                else "${months.size} Periode"
+            )
+        }
+        val local = state.localFilters[scope]
+        val mergedSelections = LinkedHashMap<FilterDimension, Set<String>>()
+        state.filterState.selections.forEach { (k, v) -> if (v.isNotEmpty()) mergedSelections[k] = v }
+        local?.selections?.forEach { (k, v) -> if (v.isNotEmpty()) mergedSelections[k] = v }
+        for ((dim, values) in mergedSelections) {
+            val valText = if (values.size <= 2) values.joinToString(", ") else "${values.size} dipilih"
+            parts.add("${dim.label}: $valText")
+        }
+        return if (parts.isEmpty()) "Semua Data Aktif" else parts.joinToString(" · ")
+    }
+
+    // ===================== SALESMAN INTELLIGENCE HANDLERS =====================
+
+    fun setSalesmanTab(tab: SalesmanTab) {
+        _uiState.update { it.copy(salesmanTab = tab) }
+    }
+
+    fun setSalesmanQuickFilter(filter: SalesmanQuickFilter) {
+        _uiState.update { it.copy(salesmanQuickFilter = filter) }
+    }
+
+    fun toggleSalesmanSort(col: SalesmanSortCol) {
+        _uiState.update { cur ->
+            if (cur.salesmanSortCol == col) {
+                cur.copy(salesmanSortDesc = !cur.salesmanSortDesc)
+            } else {
+                cur.copy(salesmanSortCol = col, salesmanSortDesc = true)
+            }
+        }
+    }
+
+    fun setSalesmanSearchQuery(query: String) {
+        _uiState.update { it.copy(salesmanSearchQuery = query) }
+    }
+
+    fun openSalesmanProfile(row: SalesmanPerformanceRow) {
+        viewModelScope.launch {
+            val state = _uiState.value
+            val smLocal = state.localFilters[FilterScope.SALESMAN] ?: LocalFilterState()
+            val filterSummary = buildScopeFilterSummary(state, FilterScope.SALESMAN)
+            val detail = withContext(Dispatchers.Default) {
+                val scopedRows = UnifiedFilterEngine.filterTransactions(
+                    allRows = cachedTransactions,
+                    global = state.filterState,
+                    local = smLocal
+                )
+                SalesmanIntelligenceEngine.buildSalesmanProfileDetail(
+                    row = row,
+                    allRows = cachedTransactions,
+                    scopedRows = scopedRows,
+                    allMasterOutlets = cachedMasterOutlets,
+                    productMasterList = state.productMasterList,
+                    ruleSet = cachedCommercialRuleSet,
+                    filterState = state.filterState,
+                    salesmanLocal = smLocal,
+                    workingDaysHk = state.workingDaysHk,
+                    hkConfig = state.hkConfig,
+                    teamKpi = state.computed.salesmanPortfolioKpi,
+                    filterSummary = filterSummary
+                )
+            }
+            _uiState.update { it.copy(selectedSalesmanProfile = detail) }
+        }
+    }
+
+    fun closeSalesmanProfile() {
+        _uiState.update { it.copy(selectedSalesmanProfile = null) }
+    }
+
+    fun shareSalesmanBriefingWhatsApp(
+        detail: SalesmanProfileDetail,
+        mode: SalesmanBriefingMode
+    ) {
+        viewModelScope.launch {
+            val text = withContext(Dispatchers.Default) {
+                SalesmanIntelligenceEngine.formatBriefingWhatsApp(detail, mode)
+            }
+            repository.sharePlainText(
+                subject = "Briefing Salesman · ${detail.salesman}",
+                text = text
+            )
+        }
+    }
+
+    fun drillDownSalesmanTeamOrDivision(teamRow: SalesmanTeamSummaryRow) {
+        val cleanName = teamRow.groupName.trim()
+        if (cleanName.isEmpty() || cleanName == "—" || cleanName == "-") return
+        val dim = if (teamRow.isSalesTeam) FilterDimension.SALES_TEAM else FilterDimension.DIVISI
+        _uiState.update { it.copy(salesmanTab = SalesmanTab.SALESMAN) }
+        updateDimensionSelection(dim = dim, selected = setOf(cleanName), localScope = FilterScope.SALESMAN)
+    }
+
+    // ===================== PRODUCT INTELLIGENCE HANDLERS =====================
+
+    fun setProductTab(tab: ProductTab) {
+        _uiState.update { it.copy(productTab = tab) }
+    }
+
+    fun setProductViewMode(mode: ProductViewMode) {
+        _uiState.update { it.copy(productViewMode = mode) }
+    }
+
+    fun setProductSortBy(sortBy: ProductSortBy) {
+        _uiState.update { it.copy(productSortBy = sortBy) }
+    }
+
+    fun setProductQuickFilter(filter: ProductQuickFilter) {
+        _uiState.update { it.copy(productQuickFilter = filter) }
+    }
+
+    fun setProductSearchQuery(query: String) {
+        _uiState.update { it.copy(productSearchQuery = query) }
+    }
+
+    fun openSkuProfile(row: ProductContributionRow) {
+        viewModelScope.launch {
+            val state = _uiState.value
+            val prodLocal = state.localFilters[FilterScope.PRODUK] ?: LocalFilterState()
+            val detail = withContext(Dispatchers.Default) {
+                val allowedSalesmen = cachedTransactions
+                    .asSequence()
+                    .filter { UnifiedFilterEngine.matchTransaction(it, state.filterState, prodLocal) }
+                    .map { it.salesman.trim() }
+                    .filter { it.isNotEmpty() }
+                    .toSet()
+                ProductIntelligenceEngine.buildSkuProfileDetail(
+                    skuRow = row,
+                    allRows = cachedTransactions,
+                    allMasterOutlets = cachedMasterOutlets,
+                    allowedSalesmen = allowedSalesmen,
+                    filterState = state.filterState,
+                    productLocal = prodLocal
+                )
+            }
+            _uiState.update { it.copy(selectedSkuProfile = detail) }
+        }
+    }
+
+    fun closeSkuProfile() {
+        _uiState.update { it.copy(selectedSkuProfile = null) }
+    }
+
+    fun shareSkuTargetWhatsApp(detail: SkuProfileDetail) {
+        viewModelScope.launch {
+            val text = withContext(Dispatchers.Default) {
+                ProductIntelligenceEngine.formatSkuTargetWhatsApp(detail)
+            }
+            repository.sharePlainText(
+                subject = "Target Distribusi SKU · ${detail.row.product}",
+                text = text
+            )
+        }
+    }
+
+    fun drillDownProductDivision(division: String) {
+        val clean = division.trim()
+        if (clean.isEmpty() || clean == "—") return
+        _uiState.update { it.copy(productTab = ProductTab.SKU) }
+        updateDimensionSelection(
+            dim = FilterDimension.DIVISI,
+            selected = setOf(clean),
+            localScope = FilterScope.PRODUK
+        )
+    }
+
+    fun drillDownProductSubbrand(subbrand: String) {
+        val clean = subbrand.trim()
+        if (clean.isEmpty() || clean == "—") return
+        _uiState.update { it.copy(productTab = ProductTab.SKU) }
+        updateDimensionSelection(
+            dim = FilterDimension.SUBBRAND,
+            selected = setOf(clean),
+            localScope = FilterScope.PRODUK
+        )
     }
 
     fun openEntityDetail(dim: FilterDimension, value: String) {
@@ -3030,11 +3497,56 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun computeSuggestedStockItems(outletKey: String, outletName: String): List<StockCardItem> {
+    fun resolveSalesmanDivisionCoverage(
+        salesmanName: String,
+        outletKey: String,
+        outletName: String
+    ): SalesmanDivisionCoverage {
+        return StockCardEngine.resolveSalesmanDivisionCoverage(
+            salesmanName = salesmanName,
+            outletKey = outletKey,
+            outletName = outletName,
+            transactions = cachedTransactions,
+            masterOutlets = cachedMasterOutlets,
+            productMaster = _uiState.value.productMasterList
+        )
+    }
+
+    fun computeSuggestedStockItems(
+        outletKey: String,
+        outletName: String,
+        salesmanName: String = ""
+    ): List<StockCardItem> {
+        val coverage = if (salesmanName.isNotBlank()) {
+            resolveSalesmanDivisionCoverage(salesmanName, outletKey, outletName)
+        } else {
+            SalesmanDivisionCoverage()
+        }
         return StockCardEngine.buildSuggestedItemsFromRollup(
             outletKey = outletKey,
             outletName = outletName,
             skuRecencyRollup = cachedTopRecentSkus,
+            transactions = cachedTransactions,
+            productMaster = _uiState.value.productMasterList,
+            coverage = coverage
+        )
+    }
+
+    fun enrichManualStockItem(
+        outletKey: String,
+        outletName: String,
+        pcode: String,
+        productName: String,
+        divisi: String,
+        unit: String
+    ): StockCardItem {
+        return StockCardEngine.enrichManualItem(
+            outletKey = outletKey,
+            outletName = outletName,
+            pcode = pcode,
+            productName = productName,
+            divisi = divisi,
+            unit = unit,
             transactions = cachedTransactions,
             productMaster = _uiState.value.productMasterList
         )
@@ -3178,6 +3690,46 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                         )
                     }
                 }
+                if (snapshot.activeTab == AppTab.OUTLET && format == ActivePageExportFormat.IMAGE_PNG) {
+                    val filteredOutlets = withContext(Dispatchers.Default) {
+                        ActivePageExportEngine.resolveFilteredOutletRows(snapshot, completeComputed)
+                    }
+                    if (filteredOutlets.isEmpty()) {
+                        _uiState.update {
+                            it.copy(
+                                isSharingReport = false,
+                                snackbarMessage = "Tidak ada data outlet untuk diekspor menjadi Kartu Misi"
+                            )
+                        }
+                        return@launch
+                    }
+                    val missionTitle = buildOutletMissionExportTitle(snapshot, onlyPendingMission = false)
+                    val filterSummary = buildScopeFilterSummary(snapshot, FilterScope.OUTLET)
+                    val posterResult = withContext(Dispatchers.IO) {
+                        OutletMissionPosterRenderer.renderPages(
+                            outputDir = repository.getExportsDir(),
+                            title = missionTitle,
+                            filterSummary = filterSummary,
+                            rows = filteredOutlets,
+                            followUps = snapshot.outletFollowUps
+                        )
+                    }
+                    repository.shareExportedFiles(
+                        files = posterResult.files,
+                        mimeType = format.mimeType,
+                        subject = missionTitle,
+                        chooserTitle = "Bagikan $missionTitle (${format.label})"
+                    )
+                    val pageWord = if (posterResult.pageCount > 1) "${posterResult.pageCount} gambar HD" else "1 gambar HD"
+                    _uiState.update {
+                        it.copy(
+                            isSharingReport = false,
+                            snackbarMessage = "$missionTitle siap dibagikan ($pageWord · ${posterResult.outletCount} toko)"
+                        )
+                    }
+                    return@launch
+                }
+
                 val doc = withContext(Dispatchers.Default) {
                     ActivePageExportEngine.buildDocument(
                         uiState = snapshot,
@@ -3245,18 +3797,25 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         val datasetVersion: Long,
         val filterState: FilterState,
         val localFilter: LocalFilterState,
-        val workingDaysHk: Int
+        val workingDaysHk: Int,
+        val commercialRulesVersion: Long,
+        val productMasterCount: Int
     )
 
     private data class SalesmanCacheKey(
         val datasetVersion: Long,
         val filterState: FilterState,
-        val localFilter: LocalFilterState
+        val localFilter: LocalFilterState,
+        val workingDaysHk: Int,
+        val commercialRulesVersion: Long,
+        val productMasterCount: Int
     )
 
     private data class ProductCacheKey(
         val datasetVersion: Long,
         val filterState: FilterState,
-        val localFilter: LocalFilterState
+        val localFilter: LocalFilterState,
+        val commercialRulesVersion: Long,
+        val productMasterCount: Int
     )
 }

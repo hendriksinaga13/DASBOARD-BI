@@ -12,15 +12,24 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CenterFocusStrong
+import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.TrackChanges
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -39,12 +48,13 @@ import com.example.domain.settings.FocusProductRule
 import com.example.domain.settings.HkCalendarConfig
 import com.example.domain.settings.HkCalendarEngine
 import com.example.domain.settings.SharedCatalog
+import com.example.domain.settings.TargetRule
+import com.example.domain.settings.TargetRuleEngine
 import com.example.ui.components.BiSectionCard
 import com.example.ui.components.CommercialEditorBottomActions
 import com.example.ui.components.CommercialEditorHeader
 import com.example.ui.components.CommercialEmptyStateCard
 import com.example.ui.components.CommercialModuleHeader
-import com.example.ui.components.CommercialNumberInput
 import com.example.ui.components.CommercialRuleFooterRow
 import com.example.ui.components.CommercialRuleHeaderRow
 import com.example.ui.components.CommercialScopePillRow
@@ -54,7 +64,6 @@ import com.example.ui.components.SharedSalesmanDropdown
 import com.example.ui.components.TargetDateRangeHkBanner
 import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.LocalBiColors
-import kotlin.math.roundToInt
 
 @Composable
 fun FocusProductSettingScreen(
@@ -68,6 +77,7 @@ fun FocusProductSettingScreen(
     onToggleActive: (FocusProductRule) -> Unit,
     onDeleteRule: (FocusProductRule) -> Unit,
     onExportConfigCsv: () -> Unit,
+    onOpenTargetSetting: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val editing = settingsState.editingFocusRule
@@ -80,11 +90,13 @@ fun FocusProductSettingScreen(
             onUpdateDraft = onUpdateDraft,
             onSave = onSaveDraft,
             onCancel = onCancelEdit,
+            onOpenTargetSetting = onOpenTargetSetting,
             modifier = modifier
         )
     } else {
         FocusConfigListView(
             rules = settingsState.focusRules,
+            targetRules = settingsState.targetRules,
             hkConfig = settingsState.hkConfig,
             onBack = onBack,
             onStartCreate = onStartCreate,
@@ -92,6 +104,7 @@ fun FocusProductSettingScreen(
             onToggleActive = onToggleActive,
             onDeleteRule = onDeleteRule,
             onExportConfigCsv = onExportConfigCsv,
+            onOpenTargetSetting = onOpenTargetSetting,
             modifier = modifier
         )
     }
@@ -100,6 +113,7 @@ fun FocusProductSettingScreen(
 @Composable
 private fun FocusConfigListView(
     rules: List<FocusProductRule>,
+    targetRules: List<TargetRule>,
     hkConfig: HkCalendarConfig,
     onBack: () -> Unit,
     onStartCreate: () -> Unit,
@@ -107,6 +121,7 @@ private fun FocusConfigListView(
     onToggleActive: (FocusProductRule) -> Unit,
     onDeleteRule: (FocusProductRule) -> Unit,
     onExportConfigCsv: () -> Unit,
+    onOpenTargetSetting: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val bi = LocalBiColors.current
@@ -179,13 +194,46 @@ private fun FocusConfigListView(
                             products = rule.products
                         )
                         HorizontalDivider(color = bi.borderSubtle)
+                        val resolved = remember(rule, targetRules) {
+                            TargetRuleEngine.resolveEffectiveFocusTargets(rule, targetRules)
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            FocusTargetCol("TARGET OMSET", if (rule.targetOmset > 0.0) M245Formatters.compactRp(rule.targetOmset) else "—", Modifier.weight(1.1f))
-                            FocusTargetCol("TARGET KARTON", if (rule.targetCarton > 0.0) M245Formatters.fmtKtn(rule.targetCarton) else "—", Modifier.weight(1f))
-                            FocusTargetCol("TARGET OA", if (rule.targetOa > 0) "${rule.targetOa} toko" else "—", Modifier.weight(0.9f))
+                            FocusTargetCol("TARGET OMSET", if (resolved.targetOmset > 0.0) M245Formatters.compactRp(resolved.targetOmset) else "—", Modifier.weight(1.1f))
+                            FocusTargetCol("TARGET KARTON", if (resolved.targetCarton > 0.0) M245Formatters.fmtKtn(resolved.targetCarton) else "—", Modifier.weight(1f))
+                            FocusTargetCol("TARGET OA", if (resolved.targetOa > 0) "${resolved.targetOa} toko" else "—", Modifier.weight(0.9f))
+                        }
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (resolved.isFromTargetSetting) {
+                                        "Target aktif dari Target Setting (${resolved.linkedSalesmenCount} salesman) · anti-double"
+                                    } else {
+                                        "Atur angka target per salesman di Target Setting"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(
+                                    onClick = onOpenTargetSetting,
+                                    modifier = Modifier.testTag("focus_list_open_target_setting_${rule.id}")
+                                ) {
+                                    Text("Atur Target")
+                                }
+                            }
                         }
                         CommercialRuleFooterRow(
                             isActive = rule.isActive,
@@ -241,6 +289,7 @@ private fun FocusEditorForm(
     onUpdateDraft: ((FocusProductRule) -> FocusProductRule) -> Unit,
     onSave: () -> Unit,
     onCancel: () -> Unit,
+    onOpenTargetSetting: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val bi = LocalBiColors.current
@@ -340,43 +389,58 @@ private fun FocusEditorForm(
             }
         }
 
-        item(key = "focus_targets") {
+        item(key = "focus_targets_info") {
             BiSectionCard(
-                title = "Angka Target Fleksibel",
-                subtitle = "Isi salah satu atau ketiga metrik sekaligus (Omset, Karton, OA)"
+                title = "Target Per Salesman di Target Setting",
+                subtitle = "Single Source of Truth agar tidak terjadi double perhitungan omset"
             ) {
-                CommercialNumberInput(
-                    fieldKey = "${draft.id}_oms",
-                    label = "Target Omset (Rp)",
-                    initialValue = draft.targetOmset,
-                    isDecimal = false,
-                    onValueChange = { v -> onUpdateDraft { it.copy(targetOmset = v) } },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("focus_target_omset_input")
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    CommercialNumberInput(
-                        fieldKey = "${draft.id}_ctn",
-                        label = "Target Karton",
-                        initialValue = draft.targetCarton,
-                        isDecimal = true,
-                        onValueChange = { v -> onUpdateDraft { it.copy(targetCarton = v) } },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("focus_target_carton_input")
-                    )
-                    CommercialNumberInput(
-                        fieldKey = "${draft.id}_oa",
-                        label = "Target Cakupan OA",
-                        initialValue = draft.targetOa.toDouble(),
-                        isDecimal = false,
-                        onValueChange = { v -> onUpdateDraft { it.copy(targetOa = v.roundToInt()) } },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("focus_target_oa_input")
-                    )
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.TrackChanges,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Definisi Produk vs Angka Target",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                        }
+                        Text(
+                            text = "Halaman ini cukup mendefinisikan produk fokus (Divisi → Subrandname → SKU) & periodenya. Angka target Omset, Karton, OA, dan EC per salesman diatur sekali di modul Target Setting sebagai Sub-Target sehingga tidak menambah Total Target Omset Divisi.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                        FilledTonalButton(
+                            onClick = onOpenTargetSetting,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("focus_open_target_setting_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.OpenInNew,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Atur Target di Target Setting")
+                        }
+                    }
                 }
             }
         }
@@ -384,7 +448,7 @@ private fun FocusEditorForm(
         item(key = "focus_bottom") {
             CommercialEditorBottomActions(
                 saveEnabled = !dateInvalid,
-                saveLabel = "Simpan Produk Fokus",
+                saveLabel = "Simpan Definisi Produk Fokus",
                 onCancel = onCancel,
                 onSave = onSave
             )

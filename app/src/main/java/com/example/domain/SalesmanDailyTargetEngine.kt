@@ -222,8 +222,23 @@ object SalesmanDailyTargetEngine {
         val todayMillis = stripTimeMillis(nowDate.time)
         val refEpochMillis = if (maxTxEpochMillis > 0L) max(todayMillis, maxTxEpochMillis) else todayMillis
         val anchorRollingMillis = if (maxTxEpochMillis > 0L) maxTxEpochMillis else todayMillis
-        val w5StartMillis = anchorRollingMillis - TimeUnit.DAYS.toMillis(34L)
-        val w13StartMillis = anchorRollingMillis - TimeUnit.DAYS.toMillis(90L)
+        // Use unified AggregateBenchmarkEngine (data-driven Periode-Week + 4-4-5 fallback) for 5W & 13W
+        val mtdRowsForAnchor = smAllTx.filter { t ->
+            effectiveMtdMonths.isEmpty() ||
+                t.periode.trim() in effectiveMtdMonths ||
+                (t.day.length >= 7 && t.day.substring(0, 7) in effectiveMtdMonths)
+        }
+        val benchAnchor = AggregateBenchmarkEngine.resolveAnchor(
+            allRows = allTransactions,
+            filteredRows = mtdRowsForAnchor.ifEmpty { smAllTx },
+            globalFilter = uiState.filterState
+        )
+        val anchorYear = benchAnchor?.activeYear ?: java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
+        val w5Keys = benchAnchor?.w5Keys.orEmpty()
+        val w13Keys = benchAnchor?.w13Keys.orEmpty()
+        val w5Divisor = max(1, w5Keys.size).toDouble()
+        val w13Divisor = max(1, w13Keys.size).toDouble()
+        val periodTargetWeeks = (benchAnchor?.activePeriodExpectedWeeks ?: 4).coerceAtLeast(1).toDouble()
 
         // 3. Aggregate per-outlet transactions for W5, W13, MTD, Last Order
         val outletTxMap = HashMap<String, MutableOutletTxStats>()
@@ -233,7 +248,7 @@ object SalesmanDailyTargetEngine {
             if (idKey !in targetIdentitySet) continue
             val stats = outletTxMap.getOrPut(idKey) { MutableOutletTxStats() }
             val txMillis = parseIsoDateMillis(t.day)
-            val amt = if (t.total.isFinite()) t.total else 0.0
+            val amt = M245CanonicalMath.netOmset(t)
 
             val inMtd = if (effectiveMtdMonths.isEmpty()) {
                 true
@@ -247,17 +262,18 @@ object SalesmanDailyTargetEngine {
                     stats.hasMtdFaktur = true
                 }
             }
-            if (txMillis > 0L) {
-                if (txMillis in w5StartMillis..anchorRollingMillis) {
+            val wk = AggregateBenchmarkEngine.weekKeyOf(t, anchorYear)
+            if (wk != null) {
+                if (wk in w5Keys) {
                     stats.w5Sum += amt
                 }
-                if (txMillis in w13StartMillis..anchorRollingMillis) {
+                if (wk in w13Keys) {
                     stats.w13Sum += amt
                 }
-                if (t.tt == "F" && txMillis > stats.lastOrderMillis) {
-                    stats.lastOrderMillis = txMillis
-                    stats.lastOrderIso = t.day.trim()
-                }
+            }
+            if (txMillis > 0L && t.tt == "F" && txMillis > stats.lastOrderMillis) {
+                stats.lastOrderMillis = txMillis
+                stats.lastOrderIso = t.day.trim()
             }
         }
 
@@ -384,11 +400,11 @@ object SalesmanDailyTargetEngine {
             val mon = monitoringByIdentity[seed.identityKey]
             val mtdRp = max(0.0, stats.mtdOmset)
             val isOa = stats.hasMtdFaktur || mtdRp > 0.0
-            val w5Weekly = max(0.0, stats.w5Sum / 5.0)
-            val w13Weekly = max(0.0, stats.w13Sum / 13.0)
+            val w5Weekly = if (w5Keys.isNotEmpty()) max(0.0, stats.w5Sum / w5Divisor) else 0.0
+            val w13Weekly = if (w13Keys.isNotEmpty()) max(0.0, stats.w13Sum / w13Divisor) else 0.0
 
             val monTarget = mon?.tgtOms?.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
-            val baselineTarget = max(w13Weekly * 4.0, w5Weekly * 4.0)
+            val baselineTarget = max(w13Weekly * periodTargetWeeks, w5Weekly * periodTargetWeeks)
             val headlineTarget = when {
                 monTarget > 0.0 -> monTarget
                 baselineTarget > 0.0 -> baselineTarget

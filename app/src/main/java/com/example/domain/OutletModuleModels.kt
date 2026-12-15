@@ -215,6 +215,9 @@ object OutletFollowUpShareFormatter {
                     if (m.mission.npl.isApplicable) add("NPL" to m.mission.npl)
                     if (m.mission.program.isApplicable) add("PROGRAM BERJALAN" to m.mission.program)
                     if (m.mission.mustHave.isApplicable) add("MUST HAVE SKU" to m.mission.mustHave)
+                    m.mission.customPillars.forEach { custom ->
+                        if (custom.status.isApplicable) add(custom.title.uppercase() to custom.status)
+                    }
                 }
                 activePillars.forEachIndexed { pIdx, (pTitle, pStatus) ->
                     sb.appendLine("${pIdx + 1}. ${pStatus.formatLabeled(pTitle)}")

@@ -263,6 +263,9 @@ object OutletMissionPosterRenderer {
             if (row.mission.npl.isApplicable) add("NPL" to row.mission.npl)
             if (row.mission.program.isApplicable) add("Program Berjalan" to row.mission.program)
             if (row.mission.mustHave.isApplicable) add("Must Have SKU" to row.mission.mustHave)
+            row.mission.customPillars.forEach { custom ->
+                if (custom.status.isApplicable) add(custom.title to custom.status)
+            }
         }
 
         val pillars = activePillars.mapIndexed { idx, (title, status) ->

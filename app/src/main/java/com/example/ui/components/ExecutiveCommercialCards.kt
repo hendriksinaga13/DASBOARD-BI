@@ -19,6 +19,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.CenterFocusStrong
@@ -35,6 +36,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,6 +50,9 @@ import androidx.compose.ui.unit.sp
 import com.example.domain.ExecutiveFilterType
 import com.example.domain.M245Formatters
 import com.example.domain.settings.AchievementBand
+import com.example.domain.settings.DynamicKpiAccent
+import com.example.domain.settings.DynamicKpiEvaluation
+import com.example.domain.settings.DynamicKpiRuleEngine
 import com.example.domain.settings.ExecutiveDashboardSummary
 import com.example.domain.settings.FocusProductEvaluation
 import com.example.domain.settings.IncentiveRuleEvaluation
@@ -56,6 +61,7 @@ import com.example.domain.settings.ProgramBasisUnit
 import com.example.domain.settings.PromoProgramEvaluation
 import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.LocalBiColors
+import kotlin.math.roundToInt
 
 @Composable
 fun ExecutiveCategoryFilterBar(
@@ -81,6 +87,7 @@ fun ExecutiveCategoryFilterBar(
                 ExecutiveFilterType.MUST_HAVE -> summary.activeMustHaveEvals.size
                 ExecutiveFilterType.FOKUS -> summary.activeFocusEvals.size
                 ExecutiveFilterType.PROGRAM -> summary.activeProgramEvals.size
+                ExecutiveFilterType.DYNAMIC_KPI -> summary.activeDynamicKpiEvals.size
             }
             val accent = when (type) {
                 ExecutiveFilterType.ALL, ExecutiveFilterType.TARGET -> MaterialTheme.colorScheme.primary
@@ -89,6 +96,7 @@ fun ExecutiveCategoryFilterBar(
                 ExecutiveFilterType.MUST_HAVE -> bi.info
                 ExecutiveFilterType.FOKUS -> bi.warning
                 ExecutiveFilterType.PROGRAM -> bi.info
+                ExecutiveFilterType.DYNAMIC_KPI -> bi.purple
             }
             val container = when (type) {
                 ExecutiveFilterType.ALL, ExecutiveFilterType.TARGET -> MaterialTheme.colorScheme.primaryContainer
@@ -97,6 +105,7 @@ fun ExecutiveCategoryFilterBar(
                 ExecutiveFilterType.MUST_HAVE -> bi.infoContainer
                 ExecutiveFilterType.FOKUS -> bi.warningContainer
                 ExecutiveFilterType.PROGRAM -> bi.infoContainer
+                ExecutiveFilterType.DYNAMIC_KPI -> bi.purpleContainer
             }
             FilterChip(
                 selected = selected == type,
@@ -703,3 +712,167 @@ private fun BandPill(pct: Double, band: AchievementBand) {
         )
     }
 }
+
+@Composable
+fun ExecutiveDynamicKpiCard(
+    eval: DynamicKpiEvaluation,
+    onOpenTargetSettings: () -> Unit = {}
+) {
+    val bi = LocalBiColors.current
+    val r = eval.rule
+    val accent = when (r.accentToken) {
+        DynamicKpiAccent.PRIMARY -> MaterialTheme.colorScheme.primary
+        DynamicKpiAccent.POSITIVE -> bi.positive
+        DynamicKpiAccent.WARNING -> bi.warning
+        DynamicKpiAccent.PURPLE -> bi.purple
+        DynamicKpiAccent.CYAN -> bi.info
+        DynamicKpiAccent.NEGATIVE -> bi.negative
+    }
+    val container = when (r.accentToken) {
+        DynamicKpiAccent.PRIMARY -> MaterialTheme.colorScheme.primaryContainer
+        DynamicKpiAccent.POSITIVE -> bi.positiveContainer
+        DynamicKpiAccent.WARNING -> bi.warningContainer
+        DynamicKpiAccent.PURPLE -> bi.purpleContainer
+        DynamicKpiAccent.CYAN -> bi.infoContainer
+        DynamicKpiAccent.NEGATIVE -> bi.negativeContainer
+    }
+    val actualText = DynamicKpiRuleEngine.formatMetricValue(r.primaryMetric, eval.actualValue)
+    val targetText = if (eval.targetValue > 0.0) {
+        "Tgt ${DynamicKpiRuleEngine.formatMetricValue(r.primaryMetric, eval.targetValue)}"
+    } else {
+        "Belum ada target"
+    }
+
+    Card(
+        shape = MaterialTheme.shapes.medium,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.4f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("exec_dynamic_kpi_card_${r.id}")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Surface(color = container, shape = RoundedCornerShape(6.dp)) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = accent,
+                                    modifier = Modifier.size(11.dp)
+                                )
+                                Text(
+                                    text = r.cleanBadge,
+                                    fontFamily = JetBrainsMono,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 10.sp,
+                                    color = accent
+                                )
+                            }
+                        }
+                        Text(
+                            text = r.name,
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                    }
+                    DateHkSubtitle(r.startDate, r.endDate, eval.hkRealized, eval.targetHk)
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                BandPill(pct = eval.overallPct, band = eval.overallBand)
+            }
+
+            MetricProgressRow(
+                label = r.primaryMetric.label,
+                actualText = actualText,
+                targetText = targetText,
+                pct = eval.overallPct,
+                barColor = accent
+            )
+
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                CompactSummaryTile(
+                    label = "TOKO LULUS",
+                    value = "${eval.qualifiedOutletsCount}/${eval.baseOutletCount}",
+                    modifier = Modifier.weight(1f)
+                )
+                CompactSummaryTile(
+                    label = "BELUM LULUS",
+                    value = "${eval.unqualifiedOutletsCount} toko",
+                    modifier = Modifier.weight(1f)
+                )
+                CompactSummaryTile(
+                    label = "BOBOT KPI",
+                    value = if (r.weightPct > 0.0) "${r.weightPct.roundToInt()}%" else "—",
+                    modifier = Modifier.weight(0.8f)
+                )
+            }
+
+            Surface(
+                color = container.copy(alpha = 0.45f),
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Syarat: ${r.outletQualifyRule.formatCondition()}",
+                        fontFamily = JetBrainsMono,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = accent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (!eval.isTargetFromSetting && r.showInTargetSetting) {
+                        TextButton(
+                            onClick = onOpenTargetSettings,
+                            modifier = Modifier.heightIn(min = 32.dp)
+                        ) {
+                            Text(
+                                text = "Atur Target",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = accent
+                            )
+                        }
+                    } else if (eval.isTargetFromSetting) {
+                        Text(
+                            text = "${eval.linkedSalesmenCount} salesman",
+                            fontFamily = JetBrainsMono,
+                            fontSize = 10.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+

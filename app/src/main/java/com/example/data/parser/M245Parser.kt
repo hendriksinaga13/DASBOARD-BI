@@ -59,7 +59,11 @@ object M245Parser {
         "pcode" to listOf("pcode", "kode produk", "sku"),
         "product" to listOf("nama produk", "produk", "product"),
         "kemasan" to listOf("kemasan", "packaging", "isi per karton"),
-        "subbrandname" to listOf("subbrandname", "sub brand name", "nama subbrand", "subbrand", "subrand"),
+        "subbrandname" to listOf(
+            "subbrandname", "subrandname", "sub brand name", "sub rand name",
+            "nama subbrand", "nama subrand", "namasubbrand", "namasubrand",
+            "subbrand nama", "subrand nama", "subbrand", "subrand"
+        ),
         "divisi" to listOf("divisi", "division", "kategori"),
         "qty" to listOf("qtypcs", "qty", "quantity", "jumlah", "pcs"),
         "amount" to listOf("amount", "gross", "nilai bruto", "harga bruto"),
@@ -280,7 +284,7 @@ object M245Parser {
             val product = cell("product").ifBlank { "(tanpa nama)" }
             val pcode = cell("pcode").ifBlank { product }
             val periodeRaw = cell("periode")
-            val periode = com.example.domain.M245Formatters.normalizeFiscalPeriod(periodeRaw)
+            val periode = com.example.domain.M245Formatters.normalizeFiscalPeriod(periodeRaw).ifBlank { dayIso.take(7) }
             val weekRaw = cell("week")
             val week = weekRaw.ifBlank { computeIsoWeekLabel(dayIso) }
 
@@ -737,7 +741,9 @@ object M245Parser {
                     val outletName = intern(cell("outlet").ifBlank { "(tanpa nama)" })
                     val product = intern(cell("product").ifBlank { "(tanpa nama)" })
                     val pcode = intern(cell("pcode").ifBlank { product })
-                    val periode = intern(com.example.domain.M245Formatters.normalizeFiscalPeriod(cell("periode")))
+                    val periode = intern(
+                        com.example.domain.M245Formatters.normalizeFiscalPeriod(cell("periode")).ifBlank { dayIso.take(7) }
+                    )
                     val week = intern(cell("week").ifBlank { computeIsoWeekLabel(dayIso) })
 
                     if (periode.isNotEmpty()) months.add(periode)

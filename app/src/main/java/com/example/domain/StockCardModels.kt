@@ -1,5 +1,6 @@
 package com.example.domain
 
+import com.example.data.local.OutletMasterEntity
 import com.example.data.local.ProductMasterEntity
 import com.example.data.local.SkuRecencySummaryEntity
 import com.example.data.local.StockCardEntity
@@ -13,12 +14,56 @@ import kotlin.math.max
 import org.json.JSONArray
 import org.json.JSONObject
 
+enum class SalesmanCoverageSource {
+    SALESMAN_LBP,
+    SALES_TEAM_FALLBACK,
+    GLOBAL_FALLBACK
+}
+
+data class SalesmanDivisionCoverage(
+    val salesmanName: String = "",
+    val salesTeam: String = "",
+    val coveredDivisions: List<String> = emptyList(),
+    val coveredMatchKeys: Set<String> = emptySet(),
+    val source: SalesmanCoverageSource = SalesmanCoverageSource.GLOBAL_FALLBACK
+) {
+    val isFiltered: Boolean
+        get() = coveredMatchKeys.isNotEmpty() && source != SalesmanCoverageSource.GLOBAL_FALLBACK
+
+    val shortDivisionsLabel: String
+        get() = coveredDivisions
+            .map { StockCardEngine.shortDivisionLabel(it).ifEmpty { it.trim() } }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .joinToString(", ")
+            .ifBlank { "Semua Divisi" }
+
+    val badgeText: String
+        get() = when (source) {
+            SalesmanCoverageSource.SALESMAN_LBP ->
+                "Coveran ${salesmanName.ifBlank { "Salesman" }}: $shortDivisionsLabel"
+            SalesmanCoverageSource.SALES_TEAM_FALLBACK ->
+                "Coveran Tim ${salesTeam.ifBlank { salesmanName }}: $shortDivisionsLabel"
+            SalesmanCoverageSource.GLOBAL_FALLBACK ->
+                "Semua Divisi (Global LBP)"
+        }
+
+    fun matchesDivision(divisi: String?): Boolean {
+        if (!isFiltered) return true
+        val keys = StockCardEngine.divisionMatchKeys(divisi)
+        if (keys.isEmpty()) return false
+        return keys.any { it in coveredMatchKeys }
+    }
+}
+
 data class StockCardItem(
     val pcode: String = "",
     val productName: String = "",
     val divisi: String = "",
     val unit: String = "carton",
     val avgWeeklyQty: Double = 0.0,
+    val targetMonthlyQty: Double = 0.0,
+    val mtdNetQty: Double = 0.0,
     val currentStock: Double = 0.0,
     val suggestedOrder: Double = 0.0,
     val actualOrder: Double = 0.0,
@@ -136,6 +181,8 @@ object StockCardEngine {
                         divisi = cleanDivision(o.optString("divisi", "")),
                         unit = o.optString("unit", "carton").trim().ifBlank { "carton" },
                         avgWeeklyQty = o.optDouble("avgWeeklyQty", 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0,
+                        targetMonthlyQty = o.optDouble("targetMonthlyQty", 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0,
+                        mtdNetQty = o.optDouble("mtdNetQty", 0.0).takeIf { it.isFinite() } ?: 0.0,
                         currentStock = o.optDouble("currentStock", 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0,
                         suggestedOrder = o.optDouble("suggestedOrder", 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0,
                         actualOrder = o.optDouble("actualOrder", 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0,
@@ -159,6 +206,8 @@ object StockCardEngine {
                     if (cleanDiv.isNotEmpty()) put("divisi", cleanDiv)
                     put("unit", item.unit.trim().ifBlank { "carton" })
                     put("avgWeeklyQty", item.avgWeeklyQty.coerceAtLeast(0.0))
+                    if (item.targetMonthlyQty > 0.0) put("targetMonthlyQty", item.targetMonthlyQty)
+                    if (item.mtdNetQty != 0.0) put("mtdNetQty", item.mtdNetQty)
                     put("currentStock", item.currentStock.coerceAtLeast(0.0))
                     put("suggestedOrder", item.suggestedOrder.coerceAtLeast(0.0))
                     put("actualOrder", item.actualOrder.coerceAtLeast(0.0))
@@ -207,6 +256,238 @@ object StockCardEngine {
         return ordered.values.toList()
     }
 
+    fun divisionMatchKeys(divisi: String?): Set<String> {
+        val cleaned = cleanDivision(divisi)
+        if (cleaned.isEmpty()) return emptySet()
+        val keys = LinkedHashSet<String>(3)
+        keys.add(cleaned.lowercase(Locale.ROOT))
+        val num = DIVISION_NUMBER_REGEX.find(cleaned)?.value?.toIntOrNull()
+        if (num != null) {
+            keys.add("div $num")
+            keys.add(num.toString())
+        }
+        return keys
+    }
+
+    fun resolveSalesmanDivisionCoverage(
+        salesmanName: String,
+        outletKey: String,
+        outletName: String,
+        transactions: List<TransactionEntity>,
+        masterOutlets: List<OutletMasterEntity>,
+        productMaster: List<ProductMasterEntity>
+    ): SalesmanDivisionCoverage {
+        val normKey = outletKey.trim().lowercase(Locale.ROOT)
+        val normName = outletName.trim().lowercase(Locale.ROOT)
+
+        var resolvedSalesman = salesmanName.trim().takeIf { it.isNotEmpty() && it != "—" }.orEmpty()
+        if (resolvedSalesman.isEmpty() && (normKey.isNotEmpty() || normName.isNotEmpty())) {
+            resolvedSalesman = masterOutlets.firstOrNull { o ->
+                (normKey.isNotEmpty() && (o.outletKey.trim().lowercase(Locale.ROOT) == normKey || o.outletNo.trim().lowercase(Locale.ROOT) == normKey)) ||
+                    (normName.isNotEmpty() && o.outlet.trim().lowercase(Locale.ROOT) == normName)
+            }?.salesman?.trim().takeIf { !it.isNullOrEmpty() && it != "—" }.orEmpty()
+        }
+        if (resolvedSalesman.isEmpty() && (normKey.isNotEmpty() || normName.isNotEmpty())) {
+            resolvedSalesman = transactions.asReversed().firstOrNull { tx ->
+                tx.salesman.isNotBlank() && tx.salesman.trim() != "—" &&
+                    ((normKey.isNotEmpty() && (tx.outletKey.trim().lowercase(Locale.ROOT) == normKey || tx.outletNo.trim().lowercase(Locale.ROOT) == normKey)) ||
+                        (normName.isNotEmpty() && tx.outlet.trim().lowercase(Locale.ROOT) == normName))
+            }?.salesman?.trim().orEmpty()
+        }
+        if (resolvedSalesman.isEmpty()) {
+            return SalesmanDivisionCoverage(source = SalesmanCoverageSource.GLOBAL_FALLBACK)
+        }
+
+        val smNorm = resolvedSalesman.lowercase(Locale.ROOT)
+        val masterDivByPcode = HashMap<String, String>(productMaster.size)
+        val masterDivByName = HashMap<String, String>(productMaster.size)
+        for (pm in productMaster) {
+            val d = cleanDivision(pm.divisi)
+            if (d.isEmpty()) continue
+            val pc = pm.pcode.trim().uppercase(Locale.ROOT)
+            if (pc.isNotEmpty()) masterDivByPcode[pc] = d
+            val pn = pm.productName.trim().lowercase(Locale.ROOT)
+            if (pn.isNotEmpty()) masterDivByName[pn] = d
+        }
+
+        fun resolveTxDiv(tx: TransactionEntity): String {
+            val d = cleanDivision(tx.divisi)
+            if (d.isNotEmpty()) return d
+            val pc = tx.pcode.trim().uppercase(Locale.ROOT)
+            if (pc.isNotEmpty()) masterDivByPcode[pc]?.let { return it }
+            val pn = tx.product.trim().lowercase(Locale.ROOT)
+            if (pn.isNotEmpty()) masterDivByName[pn]?.let { return it }
+            return ""
+        }
+
+        val directDivs = LinkedHashMap<String, String>()
+        var detectedTeam = ""
+        for (tx in transactions) {
+            if (!tx.salesman.trim().equals(resolvedSalesman, ignoreCase = true)) continue
+            if (detectedTeam.isEmpty() && tx.salesTeam.isNotBlank() && tx.salesTeam.trim() != "—") {
+                detectedTeam = tx.salesTeam.trim()
+            }
+            val d = resolveTxDiv(tx)
+            if (d.isNotEmpty()) {
+                directDivs.putIfAbsent(d.lowercase(Locale.ROOT), d)
+            }
+        }
+        if (directDivs.isNotEmpty()) {
+            val sortedDivs = directDivs.values.sortedWith(
+                compareBy<String>({ extractDivisionNumber(it) }, { it.lowercase(Locale.ROOT) })
+            )
+            val keys = sortedDivs.flatMapTo(LinkedHashSet()) { divisionMatchKeys(it) }
+            return SalesmanDivisionCoverage(
+                salesmanName = resolvedSalesman,
+                salesTeam = detectedTeam,
+                coveredDivisions = sortedDivs,
+                coveredMatchKeys = keys,
+                source = SalesmanCoverageSource.SALESMAN_LBP
+            )
+        }
+
+        if (detectedTeam.isNotEmpty()) {
+            val teamDivs = LinkedHashMap<String, String>()
+            for (tx in transactions) {
+                if (!tx.salesTeam.trim().equals(detectedTeam, ignoreCase = true)) continue
+                val d = resolveTxDiv(tx)
+                if (d.isNotEmpty()) {
+                    teamDivs.putIfAbsent(d.lowercase(Locale.ROOT), d)
+                }
+            }
+            if (teamDivs.isNotEmpty()) {
+                val sortedDivs = teamDivs.values.sortedWith(
+                    compareBy<String>({ extractDivisionNumber(it) }, { it.lowercase(Locale.ROOT) })
+                )
+                val keys = sortedDivs.flatMapTo(LinkedHashSet()) { divisionMatchKeys(it) }
+                return SalesmanDivisionCoverage(
+                    salesmanName = resolvedSalesman,
+                    salesTeam = detectedTeam,
+                    coveredDivisions = sortedDivs,
+                    coveredMatchKeys = keys,
+                    source = SalesmanCoverageSource.SALES_TEAM_FALLBACK
+                )
+            }
+        }
+
+        return SalesmanDivisionCoverage(
+            salesmanName = resolvedSalesman,
+            salesTeam = detectedTeam,
+            source = SalesmanCoverageSource.GLOBAL_FALLBACK
+        )
+    }
+
+    fun recomputeSuggestedOrderForStock(
+        item: StockCardItem,
+        newStock: Double
+    ): Double {
+        if (item.manualSuggestionOverride) return item.suggestedOrder
+        val safeStock = newStock.coerceAtLeast(0.0)
+        if (item.targetMonthlyQty > 0.0) {
+            val remaining = max(0.0, item.targetMonthlyQty - item.mtdNetQty - safeStock)
+            return ceil(remaining)
+        }
+        if (item.avgWeeklyQty > 0.0) {
+            return computeAutoSuggestedOrder(item.avgWeeklyQty, safeStock)
+        }
+        return 0.0
+    }
+
+    fun enrichManualItem(
+        outletKey: String,
+        outletName: String,
+        pcode: String,
+        productName: String,
+        divisi: String,
+        unit: String,
+        transactions: List<TransactionEntity>,
+        productMaster: List<ProductMasterEntity>
+    ): StockCardItem {
+        val normKey = outletKey.trim().lowercase(Locale.ROOT)
+        val normName = outletName.trim().lowercase(Locale.ROOT)
+        val targetPc = pcode.trim().uppercase(Locale.ROOT)
+        val targetNm = productName.trim().lowercase(Locale.ROOT)
+
+        val master = productMaster.firstOrNull {
+            (targetPc.isNotEmpty() && it.pcode.trim().uppercase(Locale.ROOT) == targetPc) ||
+                (targetNm.isNotEmpty() && it.productName.trim().lowercase(Locale.ROOT) == targetNm)
+        }
+        val resolvedDiv = cleanDivision(divisi).ifEmpty { cleanDivision(master?.divisi) }
+        val resolvedUnit = unit.trim().ifBlank { master?.unit?.trim().orEmpty() }.ifBlank { "carton" }
+
+        var latestPeriod = ""
+        for (tx in transactions) {
+            val p = tx.periode.trim()
+            if (p.isNotEmpty() && (latestPeriod.isEmpty() || M245AnalyticsEngine.comparePeriods(p, latestPeriod) > 0)) {
+                latestPeriod = p
+            }
+        }
+
+        var totalQty = 0.0
+        var mtdQty = 0.0
+        val weeks = HashSet<String>()
+        val histPeriods = HashSet<String>()
+        var histQty = 0.0
+
+        if (normKey.isNotEmpty() || normName.isNotEmpty()) {
+            for (tx in transactions) {
+                val matchOutlet = (normKey.isNotEmpty() && (tx.outletKey.trim().lowercase(Locale.ROOT) == normKey || tx.outletNo.trim().lowercase(Locale.ROOT) == normKey)) ||
+                    (normName.isNotEmpty() && tx.outlet.trim().lowercase(Locale.ROOT) == normName)
+                if (!matchOutlet) continue
+                val txPc = tx.pcode.trim().uppercase(Locale.ROOT)
+                val txNm = tx.product.trim().lowercase(Locale.ROOT)
+                val matchSku = (targetPc.isNotEmpty() && txPc == targetPc) || (targetNm.isNotEmpty() && txNm == targetNm)
+                if (!matchSku) continue
+
+                val qty = resolveTxCartonQty(tx)
+                totalQty += qty
+                val w = tx.week.trim()
+                if (w.isNotEmpty()) weeks.add("${tx.periode}|$w")
+                else if (tx.day.length >= 7) weeks.add(tx.day.take(7))
+
+                val p = tx.periode.trim()
+                if (latestPeriod.isNotEmpty() && p == latestPeriod) {
+                    mtdQty += qty
+                } else if (p.isNotEmpty()) {
+                    histPeriods.add(p)
+                    histQty += qty
+                }
+            }
+        }
+
+        val roundedAvg = if (totalQty > 0.0) {
+            val avg = (totalQty / weeks.size.coerceAtLeast(1).toDouble()).coerceAtLeast(0.5)
+            kotlin.math.round(avg * 10.0) / 10.0
+        } else {
+            0.0
+        }
+        val latestPeriodWeeks = M245CanonicalMath.periodKey(latestPeriod)
+            ?.let { AggregateBenchmarkEngine.weeksInPeriod445(it % 100) }
+            ?.toDouble() ?: 4.0
+        val targetMonthly = when {
+            histPeriods.isNotEmpty() && histQty > 0.0 ->
+                kotlin.math.round((histQty / histPeriods.size.toDouble()) * 10.0) / 10.0
+            roundedAvg > 0.0 ->
+                kotlin.math.round(roundedAvg * latestPeriodWeeks * 10.0) / 10.0
+            else -> 0.0
+        }
+        val baseItem = StockCardItem(
+            pcode = pcode.trim().ifBlank { master?.pcode?.trim().orEmpty() },
+            productName = productName.trim(),
+            divisi = resolvedDiv,
+            unit = resolvedUnit,
+            avgWeeklyQty = roundedAvg,
+            targetMonthlyQty = targetMonthly,
+            mtdNetQty = kotlin.math.round(mtdQty * 10.0) / 10.0,
+            currentStock = 0.0,
+            actualOrder = 0.0,
+            manualSuggestionOverride = false
+        )
+        return baseItem.copy(
+            suggestedOrder = recomputeSuggestedOrderForStock(baseItem, 0.0)
+        )
+    }
+
     fun computeAutoSuggestedOrder(
         avgWeeklyQty: Double,
         currentStock: Double,
@@ -221,7 +502,8 @@ object StockCardEngine {
     /**
      * Fast Stage 2 rollup path: reads pre-indexed newest <=50 LBP SKUs directly from SQLite
      * [skuRecencyRollup] (zero full-dataset catalog scan), enriches with outlet-specific weekly
-     * velocity when an outlet is chosen, and sorts ascending by smallest numeric division.
+     * velocity & monthly target/MTD when an outlet is chosen, respects salesman division coverage,
+     * and sorts ascending by smallest numeric division.
      */
     fun buildSuggestedItemsFromRollup(
         outletKey: String,
@@ -229,15 +511,22 @@ object StockCardEngine {
         skuRecencyRollup: List<SkuRecencySummaryEntity>,
         transactions: List<TransactionEntity>,
         productMaster: List<ProductMasterEntity>,
-        maxAutoRows: Int = DEFAULT_MAX_AUTO_SKUS
+        maxAutoRows: Int = DEFAULT_MAX_AUTO_SKUS,
+        coverage: SalesmanDivisionCoverage = SalesmanDivisionCoverage()
     ): List<StockCardItem> {
-        if (skuRecencyRollup.isEmpty()) {
+        val scopedRollup = if (coverage.isFiltered) {
+            skuRecencyRollup.filter { coverage.matchesDivision(it.divisi) }
+        } else {
+            skuRecencyRollup
+        }
+        if (scopedRollup.isEmpty()) {
             return buildSuggestedItemsForOutlet(
                 outletKey = outletKey,
                 outletName = outletName,
                 transactions = transactions,
                 productMaster = productMaster,
-                maxAutoRows = maxAutoRows
+                maxAutoRows = maxAutoRows,
+                coverage = coverage
             )
         }
 
@@ -277,7 +566,7 @@ object StockCardEngine {
             activeWeeks = weekSet.size.coerceAtLeast(1)
         }
 
-        val topNewest = skuRecencyRollup
+        val topNewest = scopedRollup
             .take(maxAutoRows)
             .sortedWith(
                 compareBy<SkuRecencySummaryEntity>(
@@ -329,7 +618,8 @@ object StockCardEngine {
         outletName: String,
         transactions: List<TransactionEntity>,
         productMaster: List<ProductMasterEntity>,
-        maxAutoRows: Int = DEFAULT_MAX_AUTO_SKUS
+        maxAutoRows: Int = DEFAULT_MAX_AUTO_SKUS,
+        coverage: SalesmanDivisionCoverage = SalesmanDivisionCoverage()
     ): List<StockCardItem> {
         val normKey = outletKey.trim().lowercase(Locale.ROOT)
         val normName = outletName.trim().lowercase(Locale.ROOT)
@@ -343,6 +633,7 @@ object StockCardEngine {
             if (productMaster.isEmpty()) return emptyList()
             return productMaster
                 .filter { it.productName.isNotBlank() && it.productName.trim() != "—" }
+                .filter { !coverage.isFiltered || coverage.matchesDivision(it.divisi) }
                 .take(maxAutoRows)
                 .map { m ->
                     StockCardItem(
@@ -434,6 +725,7 @@ object StockCardEngine {
 
         // 1. Pick up to maxAutoRows (50) newest SKUs from LBP (latest transaction date DESC, volume DESC)
         val newestSkus = accMap.values
+            .filter { !coverage.isFiltered || coverage.matchesDivision(it.divisi) }
             .sortedWith(
                 compareByDescending<LbpSkuAcc> { it.latestDateKey }
                     .thenByDescending { it.latestTxId }

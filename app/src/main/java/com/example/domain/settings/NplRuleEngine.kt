@@ -163,10 +163,22 @@ object NplRuleEngine {
         allTransactions: List<TransactionEntity>,
         masterOutlets: List<OutletMasterEntity>,
         catalog: SharedCatalog,
-        hkConfig: HkCalendarConfig
+        hkConfig: HkCalendarConfig,
+        activeTargetRules: List<TargetRule> = emptyList()
     ): NplRuleEvaluation {
         val hkSummary = HkCalendarEngine.calculateRange(rule.startDate, rule.endDate, hkConfig)
         val targetHk = max(1, hkSummary.workingDays)
+
+        val resolvedTargets = TargetRuleEngine.resolveEffectiveNplTargets(rule, activeTargetRules)
+        val effectiveRule = if (resolvedTargets.isFromTargetSetting) {
+            rule.copy(
+                targetOa = resolvedTargets.targetOa,
+                targetRepeatOrder = resolvedTargets.targetRepeatOrder,
+                targetCarton = resolvedTargets.targetCarton
+            )
+        } else {
+            rule
+        }
 
         val matched = SharedRuleEngine.filterTransactionsByScope(
             transactions = allTransactions,
@@ -244,28 +256,28 @@ object NplRuleEngine {
         val repeatRatePct = if (actualOa > 0) (actualRo.toDouble() / actualOa.toDouble()) * 100.0 else 0.0
 
         val oaAch = SharedRuleEngine.computeAchievement(
-            target = rule.targetOa.toDouble(),
+            target = effectiveRule.targetOa.toDouble(),
             actual = actualOa.toDouble(),
             hkTarget = targetHk,
             hkRealized = hkReal
         )
         val roAch = SharedRuleEngine.computeAchievement(
-            target = rule.targetRepeatOrder.toDouble(),
+            target = effectiveRule.targetRepeatOrder.toDouble(),
             actual = actualRo.toDouble(),
             hkTarget = targetHk,
             hkRealized = hkReal
         )
         val ctnAch = SharedRuleEngine.computeAchievement(
-            target = rule.targetCarton,
+            target = effectiveRule.targetCarton,
             actual = actualCarton,
             hkTarget = targetHk,
             hkRealized = hkReal
         )
 
         val scoredPcts = ArrayList<Double>(3)
-        if (rule.targetOa > 0) scoredPcts.add(oaAch.pct)
-        if (rule.targetRepeatOrder > 0) scoredPcts.add(roAch.pct)
-        if (rule.targetCarton > 0.0) scoredPcts.add(ctnAch.pct)
+        if (effectiveRule.targetOa > 0) scoredPcts.add(oaAch.pct)
+        if (effectiveRule.targetRepeatOrder > 0) scoredPcts.add(roAch.pct)
+        if (effectiveRule.targetCarton > 0.0) scoredPcts.add(ctnAch.pct)
         val overallPct = if (scoredPcts.isNotEmpty()) scoredPcts.average() else coverageDmpPct
         val overallBand = when {
             overallPct >= 100.0 -> AchievementBand.ACHIEVED
@@ -308,7 +320,7 @@ object NplRuleEngine {
         val monthlyTrend = buildMonthlyTrend(rule = rule, matched = matched)
 
         return NplRuleEvaluation(
-            rule = rule,
+            rule = effectiveRule,
             hkRealized = hkReal,
             targetHk = targetHk,
             dmpCount = totalDmp,

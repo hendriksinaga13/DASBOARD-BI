@@ -184,7 +184,11 @@ object FilterStateCodec {
             explicitAllMonths -> allMonths.toSet()
             else -> {
                 val intersection = normalizedSavedMonths.intersect(allMonths.toSet())
-                if (intersection.isNotEmpty()) intersection else allMonths.toSet()
+                if (intersection.isNotEmpty()) {
+                    intersection
+                } else {
+                    allMonths.lastOrNull()?.let(::setOf) ?: emptySet()
+                }
             }
         }
 

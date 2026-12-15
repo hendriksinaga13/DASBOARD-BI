@@ -1,9 +1,31 @@
 package com.example.domain
 
+import com.example.data.local.OutletMasterEntity
+import com.example.data.local.ProductMasterEntity
 import com.example.data.local.TransactionEntity
 import com.example.data.parser.M245Parser
 import com.example.data.parser.M245ValueParser
+import com.example.domain.settings.DivisionTargetEntry
+import com.example.domain.settings.DynamicKpiAccent
+import com.example.domain.settings.DynamicKpiMetric
+import com.example.domain.settings.DynamicKpiPreset
+import com.example.domain.settings.DynamicKpiRule
+import com.example.domain.settings.DynamicKpiRuleEngine
+import com.example.domain.settings.FocusProductRule
+import com.example.domain.settings.HkCalendarConfig
+import com.example.domain.settings.LinkedSettingCategory
+import com.example.domain.settings.LinkedSettingTargetEntry
+import com.example.domain.settings.NplRule
+import com.example.domain.settings.OutletQualifyMetric
+import com.example.domain.settings.OutletQualifyRule
+import com.example.domain.settings.QualifyOperator
+import com.example.domain.settings.SharedCatalog
+import com.example.domain.settings.SharedRuleEngine
+import com.example.domain.settings.TargetRule
+import com.example.domain.settings.TargetRuleEngine
+import com.example.domain.settings.TargetType
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -251,4 +273,471 @@ class M245CalculationAuditTest {
         assertEquals("O-001", M245CanonicalMath.canonicalOutletKey("O-001", "TOKO A (DMP)"))
         assertEquals("NM:TOKO  B".replace("  ", " "), M245CanonicalMath.canonicalOutletKey("", " toko   b "))
     }
+
+    // ── 4-4-5 Fiscal Calendar & Exact 5W / 13W Anchor ────────────────────────
+
+    @Test
+    fun benchmark_445WeeksPerPeriodSchemeSumsTo52() {
+        val weeks = (1..12).map { AggregateBenchmarkEngine.weeksInPeriod445(it) }
+        assertEquals(listOf(4, 4, 5, 4, 4, 5, 4, 4, 5, 4, 4, 5), weeks)
+        assertEquals(52, weeks.sum())
+        assertEquals(1, AggregateBenchmarkEngine.startWeek445(1))
+        assertEquals(48, AggregateBenchmarkEngine.startWeek445(12))
+    }
+
+    @Test
+    fun benchmark_p12StartsW48_exact5wIs47To43_andDividesByAvailableWeeks() {
+        // P12 starts at W48; provide only 3 of the 5 weeks (W47, W46, W45) plus an older W40 outside 5W window
+        val rows = listOf(
+            tx("2025-10-01", periode = "P10", week = "W40", amount = 9_999.0),
+            tx("2025-11-05", periode = "P11", week = "W45", amount = 300.0),
+            tx("2025-11-12", periode = "P11", week = "W46", amount = 600.0),
+            tx("2025-11-19", periode = "P11", week = "W47", amount = 900.0),
+            tx("2025-11-26", periode = "P12", week = "W48", amount = 1_000.0),
+            tx("2025-12-03", periode = "P12", week = "W49", amount = 1_000.0)
+        )
+        val filter = FilterState(activeMonths = setOf("P12"))
+        val filtered = rows.filter { it.periode == "P12" }
+        val anchor = AggregateBenchmarkEngine.resolveAnchor(rows, filtered, filter)!!
+
+        // 5W target calendar window is W47, W46, W45, W44, W43; available in data = {W47, W46, W45}
+        // W40 MUST NOT be pulled into 5W!
+        assertEquals(setOf(202547L, 202546L, 202545L), anchor.w5Keys)
+        assertEquals(3, anchor.w5Keys.size)
+        assertEquals(5, anchor.activePeriodExpectedWeeks)
+
+        // Divisor is 3 (available weeks in data within 5W window): (300 + 600 + 900) / 3 = 600.0
+        val overall = AggregateBenchmarkEngine.computeOverallBenchmark(rows, filtered, filter)
+        assertEquals(600.0, overall.avg5wOmset!!, 1e-6)
+        assertEquals(3, overall.availableW5Count)
+    }
+
+    @Test
+    fun benchmark_p1StartsW1_wrapsCrossYearIntoPrevYearW52ToW48() {
+        val rows = listOf(
+            tx("2025-11-26", periode = "P12", week = "W48", amount = 100.0),
+            tx("2025-12-03", periode = "P12", week = "W49", amount = 100.0),
+            tx("2025-12-10", periode = "P12", week = "W50", amount = 100.0),
+            tx("2025-12-17", periode = "P12", week = "W51", amount = 100.0),
+            tx("2025-12-24", periode = "P12", week = "W52", amount = 100.0),
+            tx("2026-01-05", periode = "P01", week = "W1", amount = 200.0),
+            tx("2026-01-12", periode = "P01", week = "W2", amount = 200.0),
+            tx("2026-01-19", periode = "P01", week = "W3", amount = 200.0),
+            tx("2026-01-26", periode = "P01", week = "W4", amount = 200.0)
+        )
+        val filter = FilterState(activeMonths = setOf("P01"))
+        val filtered = rows.filter { it.periode == "P01" }
+        val anchor = AggregateBenchmarkEngine.resolveAnchor(rows, filtered, filter)!!
+
+        assertEquals(
+            setOf(202552L, 202551L, 202550L, 202549L, 202548L),
+            anchor.w5Keys
+        )
+        assertEquals(4, anchor.activePeriodExpectedWeeks)
+    }
+
+    // ── Subrandname prioritization ───────────────────────────────────────────
+
+    @Test
+    fun subrandname_prioritizedOverSubbrandCodeInParserAndCatalog() {
+        val csv = """
+            Tanggal|No Faktur|TransType|Nama Outlet|No Outlet|Kode Produk|Nama Produk|Kemasan|SUBBRAND|SUBRANDNAME|Divisi|Qty|AMOUNT|Total|Salesman|Periode|Week
+            03/11/2025|F1|F|TOKO A|O1|P100|ROMA KELAPA|CAR/12|0102|Biskuit Roma|DIV1|12|100000|100000|BUDI|11|45
+        """.trimIndent()
+        val payload = M245Parser.parseLbp("lbp.csv", csv)
+        assertEquals(1, payload.rows.size)
+        assertEquals("Biskuit Roma", payload.rows.first().subbrand)
+
+        // Even if product_master still has legacy code "0102", SharedCatalog prefers readable subrandname
+        val pm = listOf(
+            ProductMasterEntity(
+                pcode = "P100",
+                productName = "ROMA KELAPA",
+                divisi = "DIV1",
+                subbrand = "0102",
+                kemasan = "CAR/12"
+            )
+        )
+        val catalog = SharedRuleEngine.buildCatalog(
+            transactions = payload.rows,
+            masterOutlets = emptyList(),
+            savedConfigs = emptyList(),
+            productMaster = pm
+        )
+        assertTrue(catalog.subbrands.contains("Biskuit Roma"))
+        assertFalse(catalog.subbrands.contains("0102"))
+    }
+
+    // ── NPL & Focus Targets Single Source of Truth (Anti-Double) ─────────────
+
+    @Test
+    fun nplAndFocusTargets_singleSourceOfTruthPreventsDoubleCounting() {
+        val focusRule = FocusProductRule(
+            id = "FKS-1",
+            name = "Fokus Roma",
+            targetOmset = 5_000_000.0, // legacy value should NOT be summed with Target Setting
+            targetCarton = 25.0,
+            targetOa = 10
+        )
+        val nplRule = NplRule(
+            id = "NPL-1",
+            name = "NPL Varian Baru",
+            targetOa = 10, // legacy value should NOT be summed with Target Setting
+            targetRepeatOrder = 4,
+            targetCarton = 12.0
+        )
+
+        val salesA = TargetRule(
+            id = "TGT-A",
+            type = TargetType.UNIFIED,
+            name = "Target Budi",
+            salesman = "BUDI",
+            divisionTargets = listOf(DivisionTargetEntry("DIV1", 50_000_000.0)),
+            linkedSettingTargets = listOf(
+                LinkedSettingTargetEntry(
+                    category = LinkedSettingCategory.PRODUK_FOKUS,
+                    ruleId = "FKS-1",
+                    ruleName = "Fokus Roma",
+                    targetOmset = 10_000_000.0,
+                    targetCarton = 50.0,
+                    targetOa = 20.0,
+                    targetEc = 2.5
+                ),
+                LinkedSettingTargetEntry(
+                    category = LinkedSettingCategory.NPL,
+                    ruleId = "NPL-1",
+                    ruleName = "NPL Varian Baru",
+                    targetOa = 15.0,
+                    targetRepeatOrder = 6,
+                    targetCarton = 30.0,
+                    targetEc = 1.5
+                )
+            )
+        )
+        val salesB = TargetRule(
+            id = "TGT-B",
+            type = TargetType.UNIFIED,
+            name = "Target Andi",
+            salesman = "ANDI",
+            divisionTargets = listOf(DivisionTargetEntry("DIV1", 40_000_000.0)),
+            linkedSettingTargets = listOf(
+                LinkedSettingTargetEntry(
+                    category = LinkedSettingCategory.PRODUK_FOKUS,
+                    ruleId = "FKS-1",
+                    ruleName = "Fokus Roma",
+                    targetOmset = 8_000_000.0,
+                    targetCarton = 40.0,
+                    targetOa = 15.0
+                )
+            )
+        )
+
+        // 1. Sub-targets NEVER add to Division Total Target Omset (anti-double)
+        assertEquals(50_000_000.0, salesA.effectiveTotalOmset, 1e-6)
+        assertEquals(40_000_000.0, salesB.effectiveTotalOmset, 1e-6)
+
+        // 2. Focus aggregates per-salesman Target Setting values (10M + 8M = 18M), never adds legacy 5M
+        val resolvedFocus = TargetRuleEngine.resolveEffectiveFocusTargets(focusRule, listOf(salesA, salesB))
+        assertTrue(resolvedFocus.isFromTargetSetting)
+        assertEquals(2, resolvedFocus.linkedSalesmenCount)
+        assertEquals(18_000_000.0, resolvedFocus.targetOmset, 1e-6)
+        assertEquals(90.0, resolvedFocus.targetCarton, 1e-6)
+        assertEquals(35, resolvedFocus.targetOa)
+
+        // 3. NPL resolves from Target Setting (15 OA, 6 RO, 30 Ktn), never adds legacy 10 OA
+        val resolvedNpl = TargetRuleEngine.resolveEffectiveNplTargets(nplRule, listOf(salesA, salesB))
+        assertTrue(resolvedNpl.isFromTargetSetting)
+        assertEquals(15, resolvedNpl.targetOa)
+        assertEquals(6, resolvedNpl.targetRepeatOrder)
+        assertEquals(30.0, resolvedNpl.targetCarton, 1e-6)
+
+        // 4. Legacy fallback applies ONLY when no Target Setting entries exist
+        val fallbackFocus = TargetRuleEngine.resolveEffectiveFocusTargets(focusRule, emptyList())
+        assertFalse(fallbackFocus.isFromTargetSetting)
+        assertEquals(5_000_000.0, fallbackFocus.targetOmset, 1e-6)
+    }
+
+    // ── Studio KPI Dinamis (Config-Driven Engine) ────────────────────────────
+
+    private fun masterOutlet(
+        outletNo: String,
+        outletName: String,
+        salesman: String = "BUDI",
+        channel: String = "GT",
+        tipe: String = "GT"
+    ) = OutletMasterEntity(
+        outletKey = "$outletNo|$outletName",
+        fileName = "dmp.csv",
+        outletNo = outletNo,
+        outlet = outletName,
+        rayon = "R1",
+        kabupaten = "K",
+        kecamatan = "C",
+        kelurahan = "L",
+        tipe = tipe,
+        grup = "G1",
+        channel = channel,
+        salesman = salesman,
+        salesTeam = "T",
+        kreditLimit = 0.0
+    )
+
+    @Test
+    fun dynamicKpi_evaluatesRepeatOrderMin3AndOutletQualification() {
+        val rule = DynamicKpiRuleEngine.createFromPreset(
+            preset = DynamicKpiPreset.REPEAT_ORDER_BOOSTER,
+            startDate = "2025-11-01",
+            endDate = "2025-11-30"
+        )
+        val outlets = listOf(
+            masterOutlet("O1", "TOKO A"),
+            masterOutlet("O2", "TOKO B")
+        )
+        val txs = listOf(
+            // O1 buys 3 distinct invoices -> qualifies for RO >= 3
+            tx("2025-11-03", outletNo = "O1", outlet = "TOKO A", invoice = "F1"),
+            tx("2025-11-10", outletNo = "O1", outlet = "TOKO A", invoice = "F2"),
+            tx("2025-11-17", outletNo = "O1", outlet = "TOKO A", invoice = "F3"),
+            // O2 buys only 2 distinct invoices -> does NOT qualify for RO >= 3
+            tx("2025-11-04", outletNo = "O2", outlet = "TOKO B", invoice = "F4"),
+            tx("2025-11-11", outletNo = "O2", outlet = "TOKO B", invoice = "F5")
+        )
+        val eval = DynamicKpiRuleEngine.evaluateRule(
+            rule = rule,
+            allTransactions = txs,
+            masterOutlets = outlets,
+            catalog = SharedCatalog(),
+            hkConfig = HkCalendarConfig()
+        )
+        assertEquals(1.0, eval.actualValue, 1e-6)
+        assertEquals(1, eval.actualRepeatOrder)
+        assertEquals(1, eval.qualifiedOutletsCount)
+        assertEquals(1, eval.unqualifiedOutletsCount)
+        assertEquals(2, eval.baseOutletCount)
+    }
+
+    @Test
+    fun dynamicKpi_minOmsetAndMultiSkuComboEvaluation() {
+        val minOmsetRule = DynamicKpiRule(
+            id = "DKPI-OMSET",
+            name = "Min Omset 500rb",
+            shortBadge = "BIGB",
+            startDate = "2025-11-01",
+            endDate = "2025-11-30",
+            primaryMetric = DynamicKpiMetric.QUALIFIED_OUTLETS,
+            outletQualifyRule = OutletQualifyRule(
+                metric = OutletQualifyMetric.OMSET_RP,
+                operator = QualifyOperator.GTE,
+                threshold = 500_000.0
+            )
+        )
+        val comboRule = DynamicKpiRule(
+            id = "DKPI-COMBO",
+            name = "Combo 2 SKU",
+            shortBadge = "CMB",
+            startDate = "2025-11-01",
+            endDate = "2025-11-30",
+            primaryMetric = DynamicKpiMetric.QUALIFIED_OUTLETS,
+            outletQualifyRule = OutletQualifyRule(
+                metric = OutletQualifyMetric.UNIQUE_SKU,
+                operator = QualifyOperator.GTE,
+                threshold = 2.0
+            )
+        )
+        val outlets = listOf(masterOutlet("O1", "TOKO A"), masterOutlet("O2", "TOKO B"))
+        val txs = listOf(
+            // O1: Rp 600k across 2 SKUs -> passes BOTH
+            tx("2025-11-05", outletNo = "O1", outlet = "TOKO A", pcode = "P1", amount = 350_000.0, invoice = "F1"),
+            tx("2025-11-05", outletNo = "O1", outlet = "TOKO A", pcode = "P2", amount = 250_000.0, invoice = "F1"),
+            // O2: Rp 200k with 1 SKU -> fails BOTH
+            tx("2025-11-06", outletNo = "O2", outlet = "TOKO B", pcode = "P1", amount = 200_000.0, invoice = "F2")
+        )
+        val evalOmset = DynamicKpiRuleEngine.evaluateRule(minOmsetRule, txs, outlets, SharedCatalog(), HkCalendarConfig())
+        val evalCombo = DynamicKpiRuleEngine.evaluateRule(comboRule, txs, outlets, SharedCatalog(), HkCalendarConfig())
+
+        assertEquals(1.0, evalOmset.actualValue, 1e-6)
+        assertEquals(1, evalOmset.qualifiedOutletsCount)
+        assertEquals(1.0, evalCombo.actualValue, 1e-6)
+        assertEquals(1, evalCombo.qualifiedOutletsCount)
+    }
+
+    @Test
+    fun dynamicKpi_targetSettingResolutionIsAntiDouble() {
+        val rule = DynamicKpiRule(
+            id = "DKPI-1",
+            name = "Repeat Order 3x",
+            shortBadge = "RO3X",
+            startDate = "2025-11-01",
+            endDate = "2025-11-30",
+            primaryMetric = DynamicKpiMetric.REPEAT_ORDER,
+            minInvoiceForRo = 3
+        )
+        val targetBudi = TargetRule(
+            id = "TGT-BUDI",
+            type = TargetType.UNIFIED,
+            name = "Target Budi",
+            salesman = "BUDI",
+            divisionTargets = listOf(DivisionTargetEntry("DIV1", 100_000_000.0)),
+            linkedSettingTargets = listOf(
+                LinkedSettingTargetEntry(
+                    category = LinkedSettingCategory.DYNAMIC_KPI,
+                    ruleId = "DKPI-1",
+                    ruleName = "Repeat Order 3x",
+                    targetValue = 12.0
+                )
+            )
+        )
+        val targetAndi = TargetRule(
+            id = "TGT-ANDI",
+            type = TargetType.UNIFIED,
+            name = "Target Andi",
+            salesman = "ANDI",
+            divisionTargets = listOf(DivisionTargetEntry("DIV1", 80_000_000.0)),
+            linkedSettingTargets = listOf(
+                LinkedSettingTargetEntry(
+                    category = LinkedSettingCategory.DYNAMIC_KPI,
+                    ruleId = "DKPI-1",
+                    ruleName = "Repeat Order 3x",
+                    targetValue = 8.0
+                )
+            )
+        )
+
+        // Anti-double: Division total target omset stays strictly unchanged
+        assertEquals(100_000_000.0, targetBudi.effectiveTotalOmset, 1e-6)
+        assertEquals(80_000_000.0, targetAndi.effectiveTotalOmset, 1e-6)
+
+        // Aggregated across all salesmen = 12 + 8 = 20
+        val resolvedAll = TargetRuleEngine.resolveEffectiveDynamicKpiTarget(rule, listOf(targetBudi, targetAndi))
+        assertTrue(resolvedAll.isFromTargetSetting)
+        assertEquals(20.0, resolvedAll.targetValue, 1e-6)
+        assertEquals(2, resolvedAll.linkedSalesmenCount)
+
+        // Scoped to single salesman = 12
+        val resolvedBudi = TargetRuleEngine.resolveEffectiveDynamicKpiTarget(rule, listOf(targetBudi, targetAndi), overrideSalesman = "BUDI")
+        assertEquals(12.0, resolvedBudi.targetValue, 1e-6)
+        assertEquals(1, resolvedBudi.linkedSalesmenCount)
+    }
+
+    @Test
+    fun dynamicKpi_outletMissionAndInsightSynthesis() {
+        val rule = DynamicKpiRule(
+            id = "DKPI-KTN",
+            name = "Misi 2 Karton",
+            shortBadge = "KTN2",
+            startDate = "2025-11-01",
+            endDate = "2025-11-30",
+            primaryMetric = DynamicKpiMetric.CARTON,
+            outletQualifyRule = OutletQualifyRule(
+                metric = OutletQualifyMetric.CARTON,
+                operator = QualifyOperator.GTE,
+                threshold = 2.0
+            ),
+            showInOutletMission = true
+        )
+        val row1 = OutletMonitoringRow(
+            key = "O1", outletNo = "O1", name = "TOKO A", salesman = "BUDI", rayon = "R1", tipe = "GT",
+            avg5wOms = 0.0, avg13wOms = 0.0, avgLmOms = 0.0, tgtOms = 0.0, capaiOms = 250.0, gapOms = 0.0,
+            avg5wCtn = 0.0, avg13wCtn = 0.0, avgLmCtn = 0.0, tgtCtn = 0.0, capaiCtn = 2.5, gapCtn = 0.0,
+            isNotYet = false, channel = "GT"
+        )
+        val row2 = OutletMonitoringRow(
+            key = "O2", outletNo = "O2", name = "TOKO B", salesman = "BUDI", rayon = "R1", tipe = "GT",
+            avg5wOms = 0.0, avg13wOms = 0.0, avgLmOms = 0.0, tgtOms = 0.0, capaiOms = 50.0, gapOms = 0.0,
+            avg5wCtn = 0.0, avg13wCtn = 0.0, avgLmCtn = 0.0, tgtCtn = 0.0, capaiCtn = 0.5, gapCtn = 0.0,
+            isNotYet = false, channel = "GT"
+        )
+        val txs = listOf(
+            // O1 buys 2.5 cartons -> DONE
+            tx("2025-11-05", outletNo = "O1", outlet = "TOKO A", carton = 2.5, invoice = "F1"),
+            // O2 buys 0.5 cartons -> GAP (needs 1.5 Ktn more)
+            tx("2025-11-06", outletNo = "O2", outlet = "TOKO B", carton = 0.5, invoice = "F2")
+        )
+        val map = OutletMissionEngine.evaluateForOutlets(
+            outlets = listOf(row1, row2),
+            allRows = txs,
+            filteredRows = txs,
+            commercialRules = SalesmanCommercialRuleSet(dynamicKpiRules = listOf(rule))
+        )
+
+        val o1Summary = map["O1"]!!
+        val o2Summary = map["O2"]!!
+
+        assertEquals(1, o1Summary.customPillars.size)
+        assertFalse(o1Summary.hasPendingMission)
+        assertFalse(o1Summary.matchesCustomRuleGap("DKPI-KTN"))
+
+        assertEquals(1, o2Summary.customPillars.size)
+        assertTrue(o2Summary.hasPendingMission)
+        assertTrue(o2Summary.matchesCustomRuleGap("DKPI-KTN"))
+        assertTrue("Insight should mention dynamic rule", o2Summary.actionInsight.isNotBlank())
+    }
+
+    @Test
+    fun dynamicKpi_presetsOperatorsAndWeightedExecutiveScore() {
+        // 1. All 6 presets produce clean badges and valid date ranges
+        DynamicKpiPreset.entries.forEach { preset ->
+            val r = DynamicKpiRuleEngine.createFromPreset(preset, "2025-11-01", "2025-11-30")
+            assertTrue(r.cleanBadge.isNotBlank())
+            assertTrue(r.cleanBadge.length <= 6)
+            assertEquals("2025-11-01", r.startDate)
+            assertEquals("2025-11-30", r.endDate)
+        }
+
+        // 2. QualifyOperator GTE / GT / EQ semantics
+        assertTrue(QualifyOperator.GTE.evaluate(2.0, 2.0))
+        assertFalse(QualifyOperator.GT.evaluate(2.0, 2.0))
+        assertTrue(QualifyOperator.GT.evaluate(2.1, 2.0))
+        assertTrue(QualifyOperator.EQ.evaluate(3.0, 3.0))
+        assertFalse(QualifyOperator.EQ.evaluate(2.0, 3.0))
+
+        // 3. Weighted Executive score across two dynamic KPIs (weight 60% at 100% + weight 40% at 50% = 80%)
+        val r1 = DynamicKpiRule(
+            id = "DKPI-W1",
+            name = "KPI Berat 60",
+            startDate = "2025-11-01",
+            endDate = "2025-11-30",
+            primaryMetric = DynamicKpiMetric.CARTON,
+            weightPct = 60.0
+        )
+        val r2 = DynamicKpiRule(
+            id = "DKPI-W2",
+            name = "KPI Berat 40",
+            startDate = "2025-11-01",
+            endDate = "2025-11-30",
+            primaryMetric = DynamicKpiMetric.OA,
+            weightPct = 40.0
+        )
+        val tRule = TargetRule(
+            id = "TGT-W",
+            type = TargetType.UNIFIED,
+            name = "Target Tim",
+            salesman = "",
+            linkedSettingTargets = listOf(
+                LinkedSettingTargetEntry(category = LinkedSettingCategory.DYNAMIC_KPI, ruleId = "DKPI-W1", ruleName = r1.name, targetValue = 10.0),
+                LinkedSettingTargetEntry(category = LinkedSettingCategory.DYNAMIC_KPI, ruleId = "DKPI-W2", ruleName = r2.name, targetValue = 2.0)
+            )
+        )
+        val outlets = listOf(masterOutlet("O1", "TOKO A"), masterOutlet("O2", "TOKO B"))
+        val txs = listOf(
+            // 10 cartons from 1 outlet -> r1 = 10/10 (100%), r2 = 1/2 (50%)
+            tx("2025-11-05", outletNo = "O1", outlet = "TOKO A", carton = 10.0, invoice = "F1")
+        )
+        val ev1 = DynamicKpiRuleEngine.evaluateRule(r1, txs, outlets, SharedCatalog(), HkCalendarConfig(), listOf(tRule))
+        val ev2 = DynamicKpiRuleEngine.evaluateRule(r2, txs, outlets, SharedCatalog(), HkCalendarConfig(), listOf(tRule))
+        assertEquals(100.0, ev1.overallPct, 1e-6)
+        assertEquals(50.0, ev2.overallPct, 1e-6)
+
+        val summary = TargetRuleEngine.buildExecutiveSummary(
+            evaluations = emptyList(),
+            allTransactions = txs,
+            masterOutlets = outlets,
+            catalog = SharedCatalog(),
+            hkConfig = HkCalendarConfig(),
+            dynamicKpiEvals = listOf(ev1, ev2)
+        )
+        assertEquals(100.0, summary.totalDynamicKpiWeightPct, 1e-6)
+        assertEquals(80.0, summary.weightedDynamicKpiScorePct, 1e-6)
+    }
 }
+

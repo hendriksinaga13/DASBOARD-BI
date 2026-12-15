@@ -34,7 +34,8 @@ enum class LinkedSettingCategory(val key: String, val label: String, val module:
     PRODUK_FOKUS("PRODUK_FOKUS", "Produk Fokus", SettingModule.PRODUK_FOKUS),
     NPL("NPL", "NPL", SettingModule.NPL),
     MUST_HAVE("MUST_HAVE", "Must Have SKU", SettingModule.MUST_HAVE),
-    PROGRAM_BERJALAN("PROGRAM_BERJALAN", "Program Berjalan", SettingModule.PROGRAM_BERJALAN);
+    PROGRAM_BERJALAN("PROGRAM_BERJALAN", "Program Berjalan", SettingModule.PROGRAM_BERJALAN),
+    DYNAMIC_KPI("DYNAMIC_KPI", "KPI Dinamis", SettingModule.DYNAMIC_KPI);
 
     companion object {
         fun fromKey(key: String?): LinkedSettingCategory =
@@ -47,11 +48,19 @@ data class LinkedSettingTargetEntry(
     val ruleId: String,
     val ruleName: String,
     val targetOmset: Double = 0.0,
+    val targetCarton: Double = 0.0,
     val targetOa: Double = 0.0,
-    val targetEc: Double = 0.0
+    val targetEc: Double = 0.0,
+    val targetRepeatOrder: Int = 0,
+    val targetValue: Double = 0.0
 ) {
     val hasAnyTarget: Boolean
-        get() = targetOmset > 0.0 || targetOa > 0.0 || targetEc > 0.0
+        get() = targetOmset > 0.0 ||
+            targetCarton > 0.0 ||
+            targetOa > 0.0 ||
+            targetEc > 0.0 ||
+            targetRepeatOrder > 0 ||
+            targetValue > 0.0
 }
 
 /**
@@ -133,13 +142,37 @@ data class DivisionTargetEval(
 data class LinkedSettingTargetEval(
     val entry: LinkedSettingTargetEntry,
     val actualOmset: Double = 0.0,
+    val actualCarton: Double = 0.0,
     val actualOa: Int = 0,
     val actualEc: Double = 0.0,
+    val actualRepeatOrder: Int = 0,
+    val actualDynamicValue: Double = 0.0,
     val omsetPct: Double? = null,
+    val cartonPct: Double? = null,
     val oaPct: Double? = null,
     val ecPct: Double? = null,
+    val repeatOrderPct: Double? = null,
+    val dynamicPct: Double? = null,
     val overallPct: Double = 0.0,
     val band: AchievementBand = AchievementBand.BEHIND
+)
+
+data class ResolvedFocusTargets(
+    val targetOmset: Double,
+    val targetCarton: Double,
+    val targetOa: Int,
+    val targetEc: Double,
+    val linkedSalesmenCount: Int,
+    val isFromTargetSetting: Boolean
+)
+
+data class ResolvedNplTargets(
+    val targetOa: Int,
+    val targetRepeatOrder: Int,
+    val targetCarton: Double,
+    val targetEc: Double,
+    val linkedSalesmenCount: Int,
+    val isFromTargetSetting: Boolean
 )
 
 data class ProductivityMetricEval(
@@ -221,6 +254,9 @@ data class ExecutiveDashboardSummary(
     val activeMustHaveEvals: List<MustHaveRuleEvaluation> = emptyList(),
     val activeFocusEvals: List<FocusProductEvaluation> = emptyList(),
     val activeProgramEvals: List<PromoProgramEvaluation> = emptyList(),
+    val activeDynamicKpiEvals: List<DynamicKpiEvaluation> = emptyList(),
+    val weightedDynamicKpiScorePct: Double = 0.0,
+    val totalDynamicKpiWeightPct: Double = 0.0,
     val totalActiveRules: Int = 0,
     val achievedRulesCount: Int = 0,
     val onTrackRulesCount: Int = 0,
@@ -246,7 +282,8 @@ data class ExecutiveDashboardSummary(
             activeNplEvals.size +
             activeMustHaveEvals.size +
             activeFocusEvals.size +
-            activeProgramEvals.size
+            activeProgramEvals.size +
+            activeDynamicKpiEvals.size
 }
 
 object TargetRuleEngine {
@@ -297,8 +334,11 @@ object TargetRuleEngine {
                     put("ruleId", l.ruleId)
                     put("ruleName", l.ruleName)
                     put("targetOmset", l.targetOmset)
+                    put("targetCarton", l.targetCarton)
                     put("targetOa", l.targetOa)
                     put("targetEc", l.targetEc)
+                    put("targetRepeatOrder", l.targetRepeatOrder)
+                    put("targetValue", l.targetValue)
                 }
             )
         }
@@ -381,8 +421,11 @@ object TargetRuleEngine {
                             ruleId = rId,
                             ruleName = rName,
                             targetOmset = item.optDouble("targetOmset", 0.0).takeIf { it.isFinite() } ?: 0.0,
+                            targetCarton = item.optDouble("targetCarton", 0.0).takeIf { it.isFinite() } ?: 0.0,
                             targetOa = item.optDouble("targetOa", 0.0).takeIf { it.isFinite() } ?: 0.0,
-                            targetEc = item.optDouble("targetEc", 0.0).takeIf { it.isFinite() } ?: 0.0
+                            targetEc = item.optDouble("targetEc", 0.0).takeIf { it.isFinite() } ?: 0.0,
+                            targetRepeatOrder = item.optInt("targetRepeatOrder", 0),
+                            targetValue = item.optDouble("targetValue", 0.0).takeIf { it.isFinite() } ?: 0.0
                         )
                     )
                 }
@@ -424,7 +467,8 @@ object TargetRuleEngine {
         focusRules: List<FocusProductRule> = emptyList(),
         nplRules: List<NplRule> = emptyList(),
         mustHaveRules: List<MustHaveRule> = emptyList(),
-        programRules: List<PromoProgramRule> = emptyList()
+        programRules: List<PromoProgramRule> = emptyList(),
+        dynamicKpiRules: List<DynamicKpiRule> = emptyList()
     ): TargetRuleEvaluation {
         val effSalesman = overrideSalesman ?: rule.salesman
         val matched = SharedRuleEngine.filterTransactionsByScope(
@@ -546,14 +590,18 @@ object TargetRuleEngine {
             )
         }
 
-        // Evaluate linked commercial settings targets (Produk Fokus, NPL, Must Have SKU, Program Berjalan)
+        // Evaluate linked commercial settings targets (Produk Fokus, NPL, Must Have SKU, Program Berjalan, KPI Dinamis)
         val linkedEvals = evaluateLinkedSettingTargets(
             entries = rule.linkedSettingTargets,
             scopedTransactions = matched,
+            masterOutlets = masterOutlets,
+            hkConfig = hkConfig,
+            overrideSalesman = effSalesman,
             focusRules = focusRules,
             nplRules = nplRules,
             mustHaveRules = mustHaveRules,
-            programRules = programRules
+            programRules = programRules,
+            dynamicKpiRules = dynamicKpiRules
         )
 
         val scoredPcts = ArrayList<Double>()
@@ -607,18 +655,60 @@ object TargetRuleEngine {
     private fun evaluateLinkedSettingTargets(
         entries: List<LinkedSettingTargetEntry>,
         scopedTransactions: List<TransactionEntity>,
+        masterOutlets: List<OutletMasterEntity>,
+        hkConfig: HkCalendarConfig,
+        overrideSalesman: String,
         focusRules: List<FocusProductRule>,
         nplRules: List<NplRule>,
         mustHaveRules: List<MustHaveRule>,
-        programRules: List<PromoProgramRule>
+        programRules: List<PromoProgramRule>,
+        dynamicKpiRules: List<DynamicKpiRule>
     ): List<LinkedSettingTargetEval> {
         if (entries.isEmpty()) return emptyList()
         val focusById = focusRules.associateBy { it.id }
         val nplById = nplRules.associateBy { it.id }
         val mhById = mustHaveRules.associateBy { it.id }
         val progById = programRules.associateBy { it.id }
+        val dynById = dynamicKpiRules.associateBy { it.id }
 
         return entries.filter { it.hasAnyTarget }.map { entry ->
+            if (entry.category == LinkedSettingCategory.DYNAMIC_KPI) {
+                val dRule = dynById[entry.ruleId]
+                val targetVal = resolveEntryDynamicTargetValue(entry, dRule?.primaryMetric)
+                if (dRule != null) {
+                    val eval = DynamicKpiRuleEngine.evaluateRule(
+                        rule = dRule,
+                        allTransactions = scopedTransactions,
+                        masterOutlets = masterOutlets,
+                        catalog = SharedCatalog(),
+                        hkConfig = hkConfig,
+                        activeTargetRules = emptyList(),
+                        overrideSalesman = overrideSalesman
+                    )
+                    val dynPct = if (targetVal > 0.0) (eval.actualValue / targetVal) * 100.0 else null
+                    val pctVal = dynPct ?: 0.0
+                    val band = when {
+                        pctVal >= 100.0 -> AchievementBand.ACHIEVED
+                        pctVal >= 85.0 -> AchievementBand.ON_TRACK
+                        else -> AchievementBand.BEHIND
+                    }
+                    return@map LinkedSettingTargetEval(
+                        entry = entry,
+                        actualOmset = eval.actualOmset,
+                        actualCarton = eval.actualCarton,
+                        actualOa = eval.actualOa,
+                        actualEc = eval.actualEc,
+                        actualRepeatOrder = eval.actualRepeatOrder,
+                        actualDynamicValue = eval.actualValue,
+                        dynamicPct = dynPct,
+                        overallPct = pctVal,
+                        band = band
+                    )
+                } else {
+                    return@map LinkedSettingTargetEval(entry = entry)
+                }
+            }
+
             val matchedRows: List<TransactionEntity> = when (entry.category) {
                 LinkedSettingCategory.PRODUK_FOKUS -> {
                     val fRule = focusById[entry.ruleId]
@@ -677,17 +767,48 @@ object TargetRuleEngine {
                         )
                     } else emptyList()
                 }
+                LinkedSettingCategory.DYNAMIC_KPI -> emptyList()
             }
 
             var actOmset = 0.0
+            var actCarton = 0.0
             for (r in matchedRows) {
                 actOmset += SharedRuleEngine.extractRowMetric(r, SharedMetricUnit.RP)
+                if (r.netCarton.isFinite()) actCarton += r.netCarton
             }
             val prod = SharedRuleEngine.computeProductivityMetrics(matchedRows)
+            val nplMinCtn = if (entry.category == LinkedSettingCategory.NPL) {
+                nplById[entry.ruleId]?.minCartonPerOutlet ?: 0.0
+            } else {
+                0.0
+            }
+            val (actualOa, actualRo) = if (entry.category == LinkedSettingCategory.NPL && nplMinCtn > 0.0) {
+                val outletCtn = HashMap<String, Double>()
+                val outletInv = HashMap<String, HashSet<String>>()
+                for (r in matchedRows) {
+                    if (r.tt != "F") continue
+                    val ok = r.outletKey.trim()
+                    if (ok.isEmpty()) continue
+                    val c = if (r.netCarton.isFinite()) kotlin.math.abs(r.netCarton) else 0.0
+                    outletCtn[ok] = (outletCtn[ok] ?: 0.0) + c
+                    val inv = r.invoice.trim()
+                    if (inv.isNotEmpty()) outletInv.getOrPut(ok) { HashSet() }.add(inv)
+                }
+                val qualified = outletCtn.entries.filter { it.value >= nplMinCtn }.map { it.key }.toSet()
+                qualified.size to qualified.count { (outletInv[it]?.size ?: 0) >= 2 }
+            } else {
+                prod.oa to prod.repeatOrderOutlets
+            }
             val omsetPct = if (entry.targetOmset > 0.0) (actOmset / entry.targetOmset) * 100.0 else null
-            val oaPct = if (entry.targetOa > 0.0) (prod.oa.toDouble() / entry.targetOa) * 100.0 else null
+            val cartonPct = if (entry.targetCarton > 0.0) (actCarton / entry.targetCarton) * 100.0 else null
+            val oaPct = if (entry.targetOa > 0.0) (actualOa.toDouble() / entry.targetOa) * 100.0 else null
             val ecPct = if (entry.targetEc > 0.0) (prod.ec / entry.targetEc) * 100.0 else null
-            val pcts = listOfNotNull(omsetPct, oaPct, ecPct)
+            val roPct = if (entry.targetRepeatOrder > 0) {
+                (actualRo.toDouble() / entry.targetRepeatOrder.toDouble()) * 100.0
+            } else {
+                null
+            }
+            val pcts = listOfNotNull(omsetPct, cartonPct, oaPct, ecPct, roPct)
             val avgPct = if (pcts.isNotEmpty()) pcts.average() else 0.0
             val band = when {
                 avgPct >= 100.0 -> AchievementBand.ACHIEVED
@@ -697,15 +818,172 @@ object TargetRuleEngine {
             LinkedSettingTargetEval(
                 entry = entry,
                 actualOmset = actOmset,
-                actualOa = prod.oa,
+                actualCarton = actCarton,
+                actualOa = actualOa,
                 actualEc = prod.ec,
+                actualRepeatOrder = actualRo,
                 omsetPct = omsetPct,
+                cartonPct = cartonPct,
                 oaPct = oaPct,
                 ecPct = ecPct,
+                repeatOrderPct = roPct,
                 overallPct = avgPct,
                 band = band
             )
         }
+    }
+
+    private fun resolveEntryDynamicTargetValue(
+        entry: LinkedSettingTargetEntry,
+        metric: DynamicKpiMetric?
+    ): Double {
+        if (entry.targetValue > 0.0) return entry.targetValue
+        return when (metric) {
+            DynamicKpiMetric.OMSET_RP -> entry.targetOmset
+            DynamicKpiMetric.CARTON -> entry.targetCarton
+            DynamicKpiMetric.OA, DynamicKpiMetric.QUALIFIED_OUTLETS -> entry.targetOa
+            DynamicKpiMetric.EC -> entry.targetEc
+            DynamicKpiMetric.REPEAT_ORDER -> entry.targetRepeatOrder.toDouble()
+            else -> maxOf(entry.targetValue, entry.targetOmset, entry.targetCarton, entry.targetOa, entry.targetEc, entry.targetRepeatOrder.toDouble())
+        }
+    }
+
+    /**
+     * Single Source of Truth for Dynamic KPI targets:
+     * Aggregates per-salesman sub-targets from active Target Setting rules without ever inflating Total Division Omset.
+     */
+    fun resolveEffectiveDynamicKpiTarget(
+        rule: DynamicKpiRule,
+        activeTargetRules: List<TargetRule>,
+        overrideSalesman: String? = null
+    ): ResolvedDynamicKpiTarget {
+        val effSalesman = overrideSalesman ?: rule.salesman
+        val smNorm = SharedRuleEngine.normStr(effSalesman)
+        val filteredTargetRules = activeTargetRules.filter { tr ->
+            if (!tr.isActive) return@filter false
+            if (smNorm.isNotEmpty()) {
+                val trSm = SharedRuleEngine.normStr(tr.salesman)
+                trSm == smNorm || trSm.isEmpty()
+            } else {
+                true
+            }
+        }
+        val specificMatched = if (smNorm.isNotEmpty()) {
+            filteredTargetRules.filter { SharedRuleEngine.normStr(it.salesman) == smNorm }
+                .ifEmpty { filteredTargetRules }
+        } else {
+            filteredTargetRules
+        }
+
+        val linked = specificMatched.flatMap { tr ->
+            tr.linkedSettingTargets
+                .filter {
+                    it.category == LinkedSettingCategory.DYNAMIC_KPI &&
+                        it.ruleId == rule.id &&
+                        it.hasAnyTarget
+                }
+                .map { tr.salesman to resolveEntryDynamicTargetValue(it, rule.primaryMetric) }
+                .filter { it.second > 0.0 }
+        }
+        if (linked.isEmpty()) {
+            return ResolvedDynamicKpiTarget(
+                targetValue = 0.0,
+                linkedSalesmenCount = 0,
+                isFromTargetSetting = false
+            )
+        }
+        val salesmenCount = linked.map { it.first.ifBlank { "GLOBAL" } }.distinct().size
+        val aggregatedTarget = when (rule.primaryMetric) {
+            DynamicKpiMetric.COVERAGE_DMP_PCT, DynamicKpiMetric.EC -> linked.map { it.second }.average()
+            else -> linked.sumOf { it.second }
+        }
+        return ResolvedDynamicKpiTarget(
+            targetValue = aggregatedTarget,
+            linkedSalesmenCount = salesmenCount,
+            isFromTargetSetting = true
+        )
+    }
+
+    /**
+     * Single Source of Truth for Produk Fokus targets:
+     * Aggregates per-salesman sub-targets from active Target Setting rules.
+     * Falls back to legacy rule.target* ONLY if no linked Target Setting entry exists (never sums both).
+     */
+    fun resolveEffectiveFocusTargets(
+        rule: FocusProductRule,
+        activeTargetRules: List<TargetRule>
+    ): ResolvedFocusTargets {
+        val linked = activeTargetRules
+            .filter { it.isActive }
+            .flatMap { tr ->
+                tr.linkedSettingTargets
+                    .filter {
+                        it.category == LinkedSettingCategory.PRODUK_FOKUS &&
+                            it.ruleId == rule.id &&
+                            it.hasAnyTarget
+                    }
+                    .map { tr.salesman to it }
+            }
+        if (linked.isNotEmpty()) {
+            val salesmenCount = linked.map { it.first.ifBlank { "GLOBAL" } }.distinct().size
+            return ResolvedFocusTargets(
+                targetOmset = linked.sumOf { it.second.targetOmset.coerceAtLeast(0.0) },
+                targetCarton = linked.sumOf { it.second.targetCarton.coerceAtLeast(0.0) },
+                targetOa = linked.sumOf { it.second.targetOa.coerceAtLeast(0.0) }.toInt(),
+                targetEc = linked.sumOf { it.second.targetEc.coerceAtLeast(0.0) },
+                linkedSalesmenCount = salesmenCount,
+                isFromTargetSetting = true
+            )
+        }
+        return ResolvedFocusTargets(
+            targetOmset = rule.targetOmset,
+            targetCarton = rule.targetCarton,
+            targetOa = rule.targetOa,
+            targetEc = 0.0,
+            linkedSalesmenCount = 0,
+            isFromTargetSetting = false
+        )
+    }
+
+    /**
+     * Single Source of Truth for NPL targets:
+     * Aggregates per-salesman sub-targets from active Target Setting rules.
+     * Falls back to legacy rule.target* ONLY if no linked Target Setting entry exists (never sums both).
+     */
+    fun resolveEffectiveNplTargets(
+        rule: NplRule,
+        activeTargetRules: List<TargetRule>
+    ): ResolvedNplTargets {
+        val linked = activeTargetRules
+            .filter { it.isActive }
+            .flatMap { tr ->
+                tr.linkedSettingTargets
+                    .filter {
+                        it.category == LinkedSettingCategory.NPL &&
+                            it.ruleId == rule.id &&
+                            it.hasAnyTarget
+                    }
+                    .map { tr.salesman to it }
+            }
+        if (linked.isNotEmpty()) {
+            val salesmenCount = linked.map { it.first.ifBlank { "GLOBAL" } }.distinct().size
+            return ResolvedNplTargets(
+                targetOa = linked.sumOf { it.second.targetOa.coerceAtLeast(0.0) }.toInt(),
+                targetRepeatOrder = linked.sumOf { it.second.targetRepeatOrder.coerceAtLeast(0) },
+                targetCarton = linked.sumOf { it.second.targetCarton.coerceAtLeast(0.0) },
+                targetEc = linked.sumOf { it.second.targetEc.coerceAtLeast(0.0) },
+                linkedSalesmenCount = salesmenCount,
+                isFromTargetSetting = true
+            )
+        }
+        return ResolvedNplTargets(
+            targetOa = rule.targetOa,
+            targetRepeatOrder = rule.targetRepeatOrder,
+            targetCarton = rule.targetCarton,
+            targetEc = 0.0,
+            linkedSalesmenCount = 0,
+            isFromTargetSetting = false
+        )
     }
 
     /**
@@ -724,7 +1002,8 @@ object TargetRuleEngine {
         nplEvals: List<NplRuleEvaluation> = emptyList(),
         mustHaveEvals: List<MustHaveRuleEvaluation> = emptyList(),
         focusEvals: List<FocusProductEvaluation> = emptyList(),
-        programEvals: List<PromoProgramEvaluation> = emptyList()
+        programEvals: List<PromoProgramEvaluation> = emptyList(),
+        dynamicKpiEvals: List<DynamicKpiEvaluation> = emptyList()
     ): ExecutiveDashboardSummary {
         val activeEvals = evaluations.filter { it.rule.isActive }
         val activeOmset = activeEvals.filter {
@@ -740,6 +1019,18 @@ object TargetRuleEngine {
         val activeMustHave = mustHaveEvals.filter { it.rule.isActive }
         val activeFocus = focusEvals.filter { it.rule.isActive }
         val activePrograms = programEvals.filter { it.rule.isActive }
+        val activeDynamicKpis = dynamicKpiEvals
+            .filter { it.rule.isActive && it.rule.showInExecutive }
+            .sortedWith(compareBy<DynamicKpiEvaluation> { it.rule.sortOrder }.thenByDescending { it.rule.updatedAt })
+        val weightedDynamicList = activeDynamicKpis.filter { it.rule.weightPct > 0.0 }
+        val totalDynamicWeight = weightedDynamicList.sumOf { it.rule.weightPct }
+        val weightedDynamicScore = if (totalDynamicWeight > 0.0) {
+            weightedDynamicList.sumOf { it.overallPct * it.rule.weightPct } / totalDynamicWeight
+        } else if (activeDynamicKpis.isNotEmpty()) {
+            activeDynamicKpis.map { it.overallPct }.average()
+        } else {
+            0.0
+        }
 
         val incentiveBySalesman = HashMap<String, Double>()
         for (inc in activeIncentives) {
@@ -883,6 +1174,9 @@ object TargetRuleEngine {
             activeMustHaveEvals = activeMustHave,
             activeFocusEvals = activeFocus,
             activeProgramEvals = activePrograms,
+            activeDynamicKpiEvals = activeDynamicKpis,
+            weightedDynamicKpiScorePct = weightedDynamicScore,
+            totalDynamicKpiWeightPct = totalDynamicWeight,
             totalActiveRules = activeEvals.size,
             achievedRulesCount = achievedCount,
             onTrackRulesCount = onTrackCount,

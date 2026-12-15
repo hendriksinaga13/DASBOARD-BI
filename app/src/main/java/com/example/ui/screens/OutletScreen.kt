@@ -97,6 +97,7 @@ fun OutletScreen(
     onSortByChange: (OutletSortBy) -> Unit,
     onHealthFilterChange: (OutletHealthFilter) -> Unit,
     onMissionFilterChange: (OutletMissionFilter) -> Unit,
+    onCustomMissionRuleChange: (String?) -> Unit = {},
     onSearchQueryChange: (String) -> Unit,
     onTogglePriority: (OutletMonitoringRow) -> Unit,
     onShareMissionImages: (List<OutletMonitoringRow>, Boolean) -> Unit,
@@ -156,10 +157,28 @@ fun OutletScreen(
         )
     }
 
+    val customMissionChipMeta = remember(baseRows) {
+        val map = LinkedHashMap<String, Triple<String, String, Int>>() // ruleId -> (title, badge, gapCount)
+        for (row in baseRows) {
+            for (pillar in row.mission.customPillars) {
+                if (!pillar.status.isApplicable) continue
+                val prev = map[pillar.ruleId]
+                val addGap = if (pillar.status.hasGap) 1 else 0
+                map[pillar.ruleId] = if (prev == null) {
+                    Triple(pillar.title, pillar.badge, addGap)
+                } else {
+                    prev.copy(third = prev.third + addGap)
+                }
+            }
+        }
+        map.entries.map { (id, info) -> Triple(id, info.first, info.third) }
+    }
+
     val filteredAndSortedRows = remember(
         baseRows,
         uiState.outletHealthFilter,
         uiState.outletMissionFilter,
+        uiState.selectedCustomMissionRuleId,
         uiState.outletSearchQuery,
         uiState.outletSortBy,
         followUps
@@ -175,6 +194,7 @@ fun OutletScreen(
             }
             if (!matchHealth) return@filter false
             if (!row.mission.matchesFilter(uiState.outletMissionFilter)) return@filter false
+            if (!row.mission.matchesCustomRuleGap(uiState.selectedCustomMissionRuleId)) return@filter false
             if (q.isEmpty()) return@filter true
             row.name.contains(q, ignoreCase = true) ||
                 row.outletNo.contains(q, ignoreCase = true) ||
@@ -210,6 +230,7 @@ fun OutletScreen(
             uiState.outletTab,
             uiState.outletHealthFilter,
             uiState.outletMissionFilter,
+            uiState.selectedCustomMissionRuleId,
             uiState.outletSearchQuery,
             uiState.outletSortBy,
             uiState.outletViewMode,
@@ -571,7 +592,7 @@ fun OutletScreen(
                         }
                     }
 
-                    // Commercial Mission Filter Chips (MHS · Fokus · NPL · Program)
+                    // Commercial Mission Filter Chips (MHS · Fokus · NPL · Program · KPI Dinamis)
                     if (missionCounts.hasAnyRules) {
                         Row(
                             modifier = Modifier
@@ -580,7 +601,7 @@ fun OutletScreen(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             OutletMissionFilter.entries.forEach { mf ->
-                                val selected = uiState.outletMissionFilter == mf
+                                val selected = uiState.selectedCustomMissionRuleId == null && uiState.outletMissionFilter == mf
                                 val count = when (mf) {
                                     OutletMissionFilter.ALL -> 0
                                     OutletMissionFilter.ANY_GAP -> missionCounts.anyGap
@@ -601,6 +622,22 @@ fun OutletScreen(
                                         selectedLabelColor = bi.warning
                                     ),
                                     modifier = Modifier.testTag("outlet_mission_chip_${mf.name.lowercase()}")
+                                )
+                            }
+                            customMissionChipMeta.forEach { (ruleId, title, gapCount) ->
+                                val selected = uiState.selectedCustomMissionRuleId == ruleId
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = { onCustomMissionRuleChange(ruleId) },
+                                    label = {
+                                        val suffix = if (gapCount > 0) " ($gapCount)" else ""
+                                        Text("$title$suffix", style = MaterialTheme.typography.labelMedium)
+                                    },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = bi.purpleContainer,
+                                        selectedLabelColor = bi.purple
+                                    ),
+                                    modifier = Modifier.testTag("outlet_custom_mission_chip_$ruleId")
                                 )
                             }
                         }

@@ -142,6 +142,7 @@ object ActivePageExportEngine {
             }
             if (!matchHealth) return@filter false
             if (!row.mission.matchesFilter(uiState.outletMissionFilter)) return@filter false
+            if (!row.mission.matchesCustomRuleGap(uiState.selectedCustomMissionRuleId)) return@filter false
             if (q.isEmpty()) return@filter true
             row.name.contains(q, ignoreCase = true) ||
                 row.outletNo.contains(q, ignoreCase = true) ||
@@ -860,6 +861,7 @@ object ActivePageExportEngine {
         val activeModule = settingsState.activeModule
         val moduleTitle = activeModule?.title ?: "Semua Modul Komersial"
         val kpis = listOf(
+            "KPI Dinamis" to M245Formatters.fmtInt(settingsState.dynamicKpiRules.count { it.isActive }),
             "Target Aktif" to M245Formatters.fmtInt(settingsState.targetRules.count { it.isActive }),
             "Insentif Aktif" to M245Formatters.fmtInt(settingsState.incentiveRules.count { it.isActive }),
             "NPL Aktif" to M245Formatters.fmtInt(settingsState.nplRules.count { it.isActive }),
@@ -872,6 +874,21 @@ object ActivePageExportEngine {
 
         fun include(mod: SettingModule): Boolean = activeModule == null || activeModule == mod
 
+        if (include(SettingModule.DYNAMIC_KPI)) {
+            settingsState.dynamicKpiRules.forEach { r ->
+                rows.add(
+                    listOf(
+                        "KPI Dinamis (${r.cleanBadge})",
+                        r.name,
+                        r.salesman.ifBlank { "Semua" },
+                        r.startDate,
+                        r.endDate,
+                        if (r.isActive) "Aktif" else "Nonaktif",
+                        "${r.primaryMetric.label} · Syarat ${r.outletQualifyRule.formatCondition()} · Bobot ${r.weightPct.toInt()}%"
+                    )
+                )
+            }
+        }
         if (include(SettingModule.TARGET)) {
             settingsState.targetRules.forEach { r ->
                 rows.add(

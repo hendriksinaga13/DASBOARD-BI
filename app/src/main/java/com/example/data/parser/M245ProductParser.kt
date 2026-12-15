@@ -267,7 +267,11 @@ object M245ProductParser {
             "namaproduk", "productname", "produk", "product", "namabarang", "barang", "nama", "name", "itemname", "deskripsi", "description", "namasku", "item"
         )
         val divisiCol = findCol(colMap, "divisi", "division", "kategori", "category", "principal", "group", "grup")
-        val subbrandCol = findCol(colMap, "subbrand", "brand", "merk", "merek", "namasubbrand", "subbrandname")
+        val subbrandCol = findCol(
+            colMap,
+            "subbrandname", "subrandname", "namasubbrand", "namasubrand",
+            "subbrandnama", "subrandnama", "subbrand", "subrand", "brand", "merk", "merek"
+        )
         val kemasanCol = findCol(colMap, "kemasan", "packaging", "pack", "ukuran", "size")
         val unitCol = findCol(colMap, "unit", "satuan", "uom", "satuandasar")
         val isiCol = findCol(colMap, "isipercarton", "isikarton", "isi", "cartonfactor", "konversi", "pcspercarton", "isictn", "factor")

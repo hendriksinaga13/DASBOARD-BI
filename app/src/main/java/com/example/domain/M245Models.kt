@@ -15,6 +15,8 @@ import com.example.data.local.StockCardEntity
 import com.example.data.local.TransactionEntity
 import com.example.data.local.UploadedFileEntity
 import com.example.data.parser.ParseError
+import com.example.domain.settings.DynamicKpiEvaluation
+import com.example.domain.settings.DynamicKpiRule
 import com.example.domain.settings.ExecutiveDashboardSummary
 import com.example.domain.settings.FocusProductRule
 import com.example.domain.settings.HkCalendarConfig
@@ -63,6 +65,7 @@ enum class AppThemeMode(val code: String, val label: String) {
 enum class ExecutiveFilterType(val label: String) {
     ALL("Semua"),
     TARGET("Target"),
+    DYNAMIC_KPI("KPI Dinamis"),
     INSENTIF("Insentif"),
     NPL("NPL"),
     MUST_HAVE("Must Have"),
@@ -509,6 +512,7 @@ data class SettingsHubUiState(
     val mustHaveRules: List<MustHaveRule> = emptyList(),
     val focusRules: List<FocusProductRule> = emptyList(),
     val programRules: List<PromoProgramRule> = emptyList(),
+    val dynamicKpiRules: List<DynamicKpiRule> = emptyList(),
     val executiveSummary: ExecutiveDashboardSummary = ExecutiveDashboardSummary(),
     val overviewNplEvals: List<NplRuleEvaluation> = emptyList(),
     val editingTargetRule: TargetRule? = null,
@@ -518,6 +522,8 @@ data class SettingsHubUiState(
     val previewMustHaveEvaluation: MustHaveRuleEvaluation? = null,
     val editingFocusRule: FocusProductRule? = null,
     val editingProgramRule: PromoProgramRule? = null,
+    val editingDynamicKpiRule: DynamicKpiRule? = null,
+    val previewDynamicKpiEvaluation: DynamicKpiEvaluation? = null,
 ) {
     val hasActiveEditor: Boolean
         get() = editingTargetRule != null ||
@@ -525,7 +531,8 @@ data class SettingsHubUiState(
             editingNplRule != null ||
             editingMustHaveRule != null ||
             editingFocusRule != null ||
-            editingProgramRule != null
+            editingProgramRule != null ||
+            editingDynamicKpiRule != null
 }
 
 data class DatabaseStorageHealth(
@@ -644,6 +651,7 @@ data class DashboardUiState(
     val outletSortBy: OutletSortBy = OutletSortBy.OMSET_DESC,
     val outletHealthFilter: OutletHealthFilter = OutletHealthFilter.ALL,
     val outletMissionFilter: OutletMissionFilter = OutletMissionFilter.ALL,
+    val selectedCustomMissionRuleId: String? = null,
     val outletSearchQuery: String = "",
     val isSharingOutletMissionImages: Boolean = false,
     val outletFollowUps: Map<String, OutletFollowUpEntity> = emptyMap(),

@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.domain.M245Formatters
 import com.example.domain.settings.DivisionTargetEntry
+import com.example.domain.settings.DynamicKpiRule
 import com.example.domain.settings.FocusProductRule
 import com.example.domain.settings.LinkedSettingCategory
 import com.example.domain.settings.LinkedSettingTargetEntry
@@ -59,6 +60,7 @@ import com.example.domain.settings.PromoProgramRule
 import com.example.domain.settings.SettingModule
 import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.LocalBiColors
+import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
 /**
@@ -293,17 +295,19 @@ fun TargetProductivityFivePillarCard(
     nplRules: List<NplRule>,
     mustHaveRules: List<MustHaveRule>,
     programRules: List<PromoProgramRule>,
+    dynamicKpiRules: List<DynamicKpiRule> = emptyList(),
     onUpdateGlobalMetrics: (List<ProductivityMetricEntry>) -> Unit,
     onUpdateLinkedTargets: (List<LinkedSettingTargetEntry>) -> Unit,
     onOpenLinkedModule: (SettingModule) -> Unit
 ) {
     val bi = LocalBiColors.current
-    var activePillar by remember { mutableIntStateOf(0) } // 0=GLOBAL, 1=FOKUS, 2=NPL, 3=MUST_HAVE, 4=PROGRAM
+    var activePillar by remember { mutableIntStateOf(0) } // 0=GLOBAL, 1=FOKUS, 2=NPL, 3=MUST_HAVE, 4=PROGRAM, 5=DYNAMIC_KPI
 
     val activeFocus = remember(focusRules) { focusRules.filter { it.isActive } }
     val activeNpl = remember(nplRules) { nplRules.filter { it.isActive } }
     val activeMustHave = remember(mustHaveRules) { mustHaveRules.filter { it.isActive } }
     val activePrograms = remember(programRules) { programRules.filter { it.isActive } }
+    val activeDynamicKpis = remember(dynamicKpiRules) { dynamicKpiRules.filter { it.isActive && it.showInTargetSetting } }
 
     fun getGlobalMetricVal(name: String): Double =
         globalMetrics.firstOrNull { it.name.equals(name, ignoreCase = true) }?.targetValue ?: 0.0
@@ -340,12 +344,13 @@ fun TargetProductivityFivePillarCard(
         Triple(1, "PRODUK FOKUS", linkedTargets.count { it.category == LinkedSettingCategory.PRODUK_FOKUS && it.hasAnyTarget }),
         Triple(2, "NPL", linkedTargets.count { it.category == LinkedSettingCategory.NPL && it.hasAnyTarget }),
         Triple(3, "MUST HAVE SKU", linkedTargets.count { it.category == LinkedSettingCategory.MUST_HAVE && it.hasAnyTarget }),
-        Triple(4, "PROGRAM BERJALAN", linkedTargets.count { it.category == LinkedSettingCategory.PROGRAM_BERJALAN && it.hasAnyTarget })
+        Triple(4, "PROGRAM BERJALAN", linkedTargets.count { it.category == LinkedSettingCategory.PROGRAM_BERJALAN && it.hasAnyTarget }),
+        Triple(5, "KPI DINAMIS", linkedTargets.count { it.category == LinkedSettingCategory.DYNAMIC_KPI && it.hasAnyTarget })
     )
 
     BiSectionCard(
         title = "PRODUKTIVITAS",
-        subtitle = "Global (EC, OA, IPT, HHT) + terhubung langsung ke setting Fokus, NPL, Must Have & Program"
+        subtitle = "Global (EC, OA, IPT, HHT) + terhubung langsung ke Fokus, NPL, Must Have, Program & KPI Dinamis"
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             // 5-pillar horizontal pill selector
@@ -466,16 +471,28 @@ fun TargetProductivityFivePillarCard(
                 }
 
                 1 -> {
-                    // PRODUK FOKUS (LIAT SETTING -> OMSET, EC, OA)
+                    // PRODUK FOKUS (Sub-Target Per Salesman -> Omset, Karton, OA, EC — tidak menambah Total Target Omset)
                     LinkedSettingHeaderBanner(
-                        title = "Produk Fokus (Liat Setting)",
+                        title = "Produk Fokus (Sub-Target)",
                         count = activeFocus.size,
-                        buttonLabel = "Buka Setting Fokus",
+                        buttonLabel = "Definisi Fokus",
                         onOpen = { onOpenLinkedModule(SettingModule.PRODUK_FOKUS) }
                     )
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Sub-target per salesman · tidak menambah Total Target Omset Divisi (anti-double).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                        )
+                    }
                     if (activeFocus.isEmpty()) {
                         EmptyLinkedModuleNote(
-                            message = "Belum ada aturan Produk Fokus aktif. Buka modul Produk Fokus untuk menambahkan SKU fokus terlebih dahulu."
+                            message = "Belum ada definisi Produk Fokus aktif. Buka modul Produk Fokus untuk memilih Divisi / Subrandname / SKU terlebih dahulu."
                         )
                     } else {
                         activeFocus.forEach { fRule ->
@@ -490,33 +507,54 @@ fun TargetProductivityFivePillarCard(
                                 title = fRule.name.ifBlank { "Produk Fokus" },
                                 subtitle = scopeText
                             ) {
-                                UnifiedNumericField(
-                                    fieldKey = "${ruleId}_fks_${fRule.id}_oms",
-                                    label = "Target OMSET (Rp)",
-                                    initialValue = cur.targetOmset,
-                                    isDecimal = false,
-                                    onValueChange = { upsertLinkedEntry(cur.copy(targetOmset = it)) },
-                                    modifier = Modifier.fillMaxWidth()
-                                )
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     UnifiedNumericField(
-                                        fieldKey = "${ruleId}_fks_${fRule.id}_ec",
-                                        label = "Target EC",
-                                        initialValue = cur.targetEc,
-                                        isDecimal = true,
-                                        onValueChange = { upsertLinkedEntry(cur.copy(targetEc = it)) },
-                                        modifier = Modifier.weight(1f)
+                                        fieldKey = "${ruleId}_fks_${fRule.id}_oms",
+                                        label = "Target Omset (Rp)",
+                                        initialValue = cur.targetOmset,
+                                        isDecimal = false,
+                                        onValueChange = { upsertLinkedEntry(cur.copy(targetOmset = it)) },
+                                        modifier = Modifier
+                                            .weight(1.25f)
+                                            .testTag("target_focus_${fRule.id}_omset")
                                     )
+                                    UnifiedNumericField(
+                                        fieldKey = "${ruleId}_fks_${fRule.id}_ctn",
+                                        label = "Target Karton",
+                                        initialValue = cur.targetCarton,
+                                        isDecimal = true,
+                                        onValueChange = { upsertLinkedEntry(cur.copy(targetCarton = it)) },
+                                        modifier = Modifier
+                                            .weight(0.95f)
+                                            .testTag("target_focus_${fRule.id}_carton")
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
                                     UnifiedNumericField(
                                         fieldKey = "${ruleId}_fks_${fRule.id}_oa",
                                         label = "Target OA",
                                         initialValue = cur.targetOa,
                                         isDecimal = false,
                                         onValueChange = { upsertLinkedEntry(cur.copy(targetOa = it)) },
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("target_focus_${fRule.id}_oa")
+                                    )
+                                    UnifiedNumericField(
+                                        fieldKey = "${ruleId}_fks_${fRule.id}_ec",
+                                        label = "Target EC",
+                                        initialValue = cur.targetEc,
+                                        isDecimal = true,
+                                        onValueChange = { upsertLinkedEntry(cur.copy(targetEc = it)) },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("target_focus_${fRule.id}_ec")
                                     )
                                 }
                             }
@@ -525,16 +563,28 @@ fun TargetProductivityFivePillarCard(
                 }
 
                 2 -> {
-                    // NPL (Liat setting -> OA, EC)
+                    // NPL (Sub-Target Per Salesman -> OA, Repeat Order, Karton, EC — tidak menambah Total Target Omset)
                     LinkedSettingHeaderBanner(
-                        title = "NPL (Liat Setting)",
+                        title = "NPL (Sub-Target)",
                         count = activeNpl.size,
-                        buttonLabel = "Buka Setting NPL",
+                        buttonLabel = "Definisi NPL",
                         onOpen = { onOpenLinkedModule(SettingModule.NPL) }
                     )
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Sub-target distribusi NPL per salesman · tidak menambah Total Target Omset Divisi (anti-double).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                        )
+                    }
                     if (activeNpl.isEmpty()) {
                         EmptyLinkedModuleNote(
-                            message = "Belum ada aturan NPL aktif. Buka modul New Produk Launching untuk membuat aturan NPL terlebih dahulu."
+                            message = "Belum ada definisi NPL aktif. Buka modul New Produk Launching untuk memilih SKU launching terlebih dahulu."
                         )
                     } else {
                         activeNpl.forEach { nRule ->
@@ -558,7 +608,34 @@ fun TargetProductivityFivePillarCard(
                                         initialValue = cur.targetOa,
                                         isDecimal = false,
                                         onValueChange = { upsertLinkedEntry(cur.copy(targetOa = it)) },
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("target_npl_${nRule.id}_oa")
+                                    )
+                                    UnifiedNumericField(
+                                        fieldKey = "${ruleId}_npl_${nRule.id}_ro",
+                                        label = "Target RO",
+                                        initialValue = cur.targetRepeatOrder.toDouble(),
+                                        isDecimal = false,
+                                        onValueChange = { upsertLinkedEntry(cur.copy(targetRepeatOrder = it.roundToInt())) },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("target_npl_${nRule.id}_ro")
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    UnifiedNumericField(
+                                        fieldKey = "${ruleId}_npl_${nRule.id}_ctn",
+                                        label = "Target Karton",
+                                        initialValue = cur.targetCarton,
+                                        isDecimal = true,
+                                        onValueChange = { upsertLinkedEntry(cur.copy(targetCarton = it)) },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("target_npl_${nRule.id}_carton")
                                     )
                                     UnifiedNumericField(
                                         fieldKey = "${ruleId}_npl_${nRule.id}_ec",
@@ -566,7 +643,9 @@ fun TargetProductivityFivePillarCard(
                                         initialValue = cur.targetEc,
                                         isDecimal = true,
                                         onValueChange = { upsertLinkedEntry(cur.copy(targetEc = it)) },
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("target_npl_${nRule.id}_ec")
                                     )
                                 }
                             }
@@ -622,7 +701,7 @@ fun TargetProductivityFivePillarCard(
                     }
                 }
 
-                else -> {
+                4 -> {
                     // PROGRAM BERJALAN (LIAT SETTING -> OA, EC)
                     LinkedSettingHeaderBanner(
                         title = "Program Berjalan (Liat Setting)",
@@ -663,6 +742,54 @@ fun TargetProductivityFivePillarCard(
                                         modifier = Modifier.weight(1f)
                                     )
                                 }
+                            }
+                        }
+                    }
+                }
+
+                else -> {
+                    // KPI DINAMIS (Studio KPI -> Sub-target per salesman anti-double)
+                    LinkedSettingHeaderBanner(
+                        title = "KPI Dinamis (Sub-Target)",
+                        count = activeDynamicKpis.size,
+                        buttonLabel = "Studio KPI",
+                        onOpen = { onOpenLinkedModule(SettingModule.DYNAMIC_KPI) }
+                    )
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Sub-target KPI Dinamis per salesman · tidak menambah Total Target Omset Divisi (anti-double).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                        )
+                    }
+                    if (activeDynamicKpis.isEmpty()) {
+                        EmptyLinkedModuleNote(
+                            message = "Belum ada KPI Dinamis aktif. Buka Studio KPI Dinamis untuk membuat aturan KPI visual tanpa coding."
+                        )
+                    } else {
+                        activeDynamicKpis.forEach { dRule ->
+                            val cur = getLinkedEntry(LinkedSettingCategory.DYNAMIC_KPI, dRule.id, dRule.name)
+                            val weightTxt = if (dRule.weightPct > 0.0) " · Bobot ${dRule.weightPct.roundToInt()}%" else ""
+                            val scopeText = "${dRule.primaryMetric.label} · ${dRule.outletQualifyRule.formatCondition()}$weightTxt"
+                            LinkedRuleTargetSubCard(
+                                title = "[${dRule.cleanBadge}] ${dRule.name.ifBlank { "KPI Dinamis" }}",
+                                subtitle = scopeText
+                            ) {
+                                UnifiedNumericField(
+                                    fieldKey = "${ruleId}_dkpi_${dRule.id}_val",
+                                    label = "Target ${dRule.primaryMetric.label} (${dRule.primaryMetric.unitLabel})",
+                                    initialValue = cur.targetValue,
+                                    isDecimal = dRule.primaryMetric.isDecimal,
+                                    onValueChange = { upsertLinkedEntry(cur.copy(targetValue = it)) },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("target_dkpi_${dRule.id}_value")
+                                )
                             }
                         }
                     }

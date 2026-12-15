@@ -1,5 +1,6 @@
 package com.example.domain
 
+import com.example.domain.settings.DynamicKpiRule
 import com.example.domain.settings.FocusProductRule
 import com.example.domain.settings.IncentiveRule
 import com.example.domain.settings.MustHaveRule
@@ -66,7 +67,8 @@ data class SalesmanCommercialRuleSet(
     val focusRules: List<FocusProductRule> = emptyList(),
     val nplRules: List<NplRule> = emptyList(),
     val mustHaveRules: List<MustHaveRule> = emptyList(),
-    val promoRules: List<PromoProgramRule> = emptyList()
+    val promoRules: List<PromoProgramRule> = emptyList(),
+    val dynamicKpiRules: List<DynamicKpiRule> = emptyList()
 ) {
     val activeTargetRules: List<TargetRule> get() = targetRules.filter { it.isActive }
     val activeIncentiveRules: List<IncentiveRule> get() = incentiveRules.filter { it.isActive }
@@ -74,6 +76,10 @@ data class SalesmanCommercialRuleSet(
     val activeNplRules: List<NplRule> get() = nplRules.filter { it.isActive }
     val activeMustHaveRules: List<MustHaveRule> get() = mustHaveRules.filter { it.isActive }
     val activePromoRules: List<PromoProgramRule> get() = promoRules.filter { it.isActive }
+    val activeDynamicKpiRules: List<DynamicKpiRule>
+        get() = dynamicKpiRules
+            .filter { it.isActive }
+            .sortedWith(compareBy<DynamicKpiRule> { it.sortOrder }.thenByDescending { it.updatedAt })
 }
 
 data class SalesmanPortfolioKpi(
@@ -174,7 +180,8 @@ enum class SalesmanProgramCategory(val label: String) {
     PRODUK_FOKUS("Produk Fokus"),
     NPL("NPL"),
     MUST_HAVE("Must Have SKU"),
-    PROGRAM_BERJALAN("Program Berjalan")
+    PROGRAM_BERJALAN("Program Berjalan"),
+    DYNAMIC_KPI("KPI Dinamis")
 }
 
 data class SalesmanProgramEvalRow(

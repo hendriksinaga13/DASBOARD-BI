@@ -1,6 +1,7 @@
 package com.example.ui
 
 import android.app.Application
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.M245Database
@@ -18,6 +19,10 @@ import com.example.domain.LocalFilterState
 import com.example.domain.M245Formatters
 import com.example.domain.SettingsHubUiState
 import com.example.domain.UnifiedFilterEngine
+import com.example.domain.settings.DynamicKpiEvaluation
+import com.example.domain.settings.DynamicKpiPreset
+import com.example.domain.settings.DynamicKpiRule
+import com.example.domain.settings.DynamicKpiRuleEngine
 import com.example.domain.settings.ExecutiveDashboardSummary
 import com.example.domain.settings.FocusProductRule
 import com.example.domain.settings.FocusProductRuleEngine
@@ -47,7 +52,9 @@ import com.example.domain.settings.TargetRuleEvaluation
 import com.example.domain.settings.TargetType
 import com.example.domain.settings.WorkWeekPattern
 import com.example.domain.settings.todayIso
+import java.io.File
 import java.util.Locale
+import java.util.UUID
 import kotlin.math.roundToLong
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -188,6 +195,10 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                         .filter { PromoProgramRuleEngine.isProgramRuleEntity(it) }
                         .mapNotNull { PromoProgramRuleEngine.fromEntity(it) }
                         .sortedByDescending { it.updatedAt }
+                    val dynamicKpiRules = bundle.configs
+                        .filter { DynamicKpiRuleEngine.isDynamicKpiRuleEntity(it) }
+                        .mapNotNull { DynamicKpiRuleEngine.fromEntity(it) }
+                        .sortedWith(compareBy<DynamicKpiRule> { it.sortOrder }.thenByDescending { it.updatedAt })
 
                     // Executive respects Filter Global ∩ Filter Khusus Executive (using canonical normalized Rayon)
                     val execScopedNonTimeTx = normTxs.filter { r ->
@@ -221,7 +232,8 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                             focusRules = focusRules,
                             nplRules = nplRules,
                             mustHaveRules = mustHaveRules,
-                            programRules = programRules
+                            programRules = programRules,
+                            dynamicKpiRules = dynamicKpiRules
                         )
                     }
                     val incentiveEvals = incentiveRules.filter { it.isActive }.map { rule ->
@@ -234,13 +246,15 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                             hkConfig = hkConfig
                         )
                     }
+                    val activeTargetRules = rules.filter { it.isActive }
                     val nplEvals = nplRules.filter { it.isActive }.map { rule ->
                         NplRuleEngine.evaluateRule(
                             rule = rule,
                             allTransactions = execScopedNonTimeTx,
                             masterOutlets = execScopedOutlets,
                             catalog = catalog,
-                            hkConfig = hkConfig
+                            hkConfig = hkConfig,
+                            activeTargetRules = activeTargetRules
                         )
                     }
                     val mustHaveEvals = mustHaveRules.filter { it.isActive }.map { rule ->
@@ -256,7 +270,8 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                         FocusProductRuleEngine.evaluateRule(
                             rule = rule,
                             allTransactions = execScopedNonTimeTx,
-                            hkConfig = hkConfig
+                            hkConfig = hkConfig,
+                            activeTargetRules = activeTargetRules
                         )
                     }
                     val programEvals = programRules.filter { it.isActive }.map { rule ->
@@ -266,6 +281,18 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                             hkConfig = hkConfig
                         )
                     }
+                    val dynamicKpiEvals = dynamicKpiRules
+                        .filter { it.isActive && it.showInExecutive }
+                        .map { rule ->
+                            DynamicKpiRuleEngine.evaluateRule(
+                                rule = rule,
+                                allTransactions = execScopedNonTimeTx,
+                                masterOutlets = execScopedOutlets,
+                                catalog = catalog,
+                                hkConfig = hkConfig,
+                                activeTargetRules = activeTargetRules
+                            )
+                        }
 
                     val overviewNplEvals = if (
                         bundle.overviewGlobalFilter == bundle.globalFilter &&
@@ -292,7 +319,8 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                                 allTransactions = ovScopedNonTimeTx,
                                 masterOutlets = ovScopedOutlets,
                                 catalog = catalog,
-                                hkConfig = hkConfig
+                                hkConfig = hkConfig,
+                                activeTargetRules = activeTargetRules
                             )
                         }
                     }
@@ -310,7 +338,8 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                         nplEvals = nplEvals,
                         mustHaveEvals = mustHaveEvals,
                         focusEvals = focusEvals,
-                        programEvals = programEvals
+                        programEvals = programEvals,
+                        dynamicKpiEvals = dynamicKpiEvals
                     )
                     ComputedSettings(
                         hkConfig = hkConfig,
@@ -323,6 +352,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                         mustHaveRules = mustHaveRules,
                         focusRules = focusRules,
                         programRules = programRules,
+                        dynamicKpiRules = dynamicKpiRules,
                         evaluations = evaluations,
                         executiveSummary = executiveSummary,
                         overviewNplEvals = overviewNplEvals
@@ -343,6 +373,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                         mustHaveRules = computed.mustHaveRules,
                         focusRules = computed.focusRules,
                         programRules = computed.programRules,
+                        dynamicKpiRules = computed.dynamicKpiRules,
                         targetRuleEvaluations = computed.evaluations,
                         executiveSummary = computed.executiveSummary,
                         overviewNplEvals = computed.overviewNplEvals
@@ -386,7 +417,9 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                 editingMustHaveRule = null,
                 previewMustHaveEvaluation = null,
                 editingFocusRule = null,
-                editingProgramRule = null
+                editingProgramRule = null,
+                editingDynamicKpiRule = null,
+                previewDynamicKpiEvaluation = null
             )
         }
     }
@@ -400,7 +433,9 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                 editingMustHaveRule = null,
                 previewMustHaveEvaluation = null,
                 editingFocusRule = null,
-                editingProgramRule = null
+                editingProgramRule = null,
+                editingDynamicKpiRule = null,
+                previewDynamicKpiEvaluation = null
             )
         }
     }
@@ -781,15 +816,11 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             _snackbarMessage.value = "End date tidak boleh lebih awal dari Start date"
             return
         }
-        if (draft.targetOa <= 0 && draft.targetRepeatOrder <= 0 && draft.targetCarton <= 0.0) {
-            _snackbarMessage.value = "Isi minimal 1 target NPL (OA, Repeat Order, atau Karton)"
-            return
-        }
         val toSave = draft.copy(name = cleanName, updatedAt = System.currentTimeMillis())
         viewModelScope.launch {
             repository.saveSettingConfig(NplRuleEngine.toEntity(toSave))
             _state.update { it.copy(editingNplRule = null) }
-            _snackbarMessage.value = "NPL \"$cleanName\" disimpan dan aktif di Dashboard Executive."
+            _snackbarMessage.value = "Definisi NPL \"$cleanName\" disimpan. Atur angka target per salesman di Target Setting."
         }
     }
 
@@ -1001,15 +1032,11 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             _snackbarMessage.value = "End date tidak boleh lebih awal dari Start date"
             return
         }
-        if (draft.targetOmset <= 0.0 && draft.targetCarton <= 0.0 && draft.targetOa <= 0) {
-            _snackbarMessage.value = "Isi minimal 1 target (Omset, Karton, atau OA)"
-            return
-        }
         val toSave = draft.copy(name = cleanName, updatedAt = System.currentTimeMillis())
         viewModelScope.launch {
             repository.saveSettingConfig(FocusProductRuleEngine.toEntity(toSave))
             _state.update { it.copy(editingFocusRule = null) }
-            _snackbarMessage.value = "Produk Fokus \"$cleanName\" disimpan dan aktif di Dashboard Executive."
+            _snackbarMessage.value = "Definisi Produk Fokus \"$cleanName\" disimpan. Atur angka target per salesman di Target Setting."
         }
     }
 
@@ -1131,6 +1158,174 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    // ─────────────────────────── STUDIO KPI DINAMIS CRUD ───────────────────────────
+
+    fun startCreateDynamicKpiRule(preset: DynamicKpiPreset = DynamicKpiPreset.BLANK) {
+        val (defaultStart, defaultEnd) = inferDefaultDateRange()
+        val draft = DynamicKpiRuleEngine.createFromPreset(
+            preset = preset,
+            startDate = defaultStart,
+            endDate = defaultEnd
+        ).copy(sortOrder = _state.value.dynamicKpiRules.size)
+        _state.update { it.copy(editingDynamicKpiRule = draft, previewDynamicKpiEvaluation = null) }
+        refreshDynamicKpiPreview(draft)
+    }
+
+    fun startEditDynamicKpiRule(rule: DynamicKpiRule) {
+        _state.update { it.copy(editingDynamicKpiRule = rule) }
+        refreshDynamicKpiPreview(rule)
+    }
+
+    fun duplicateDynamicKpiRule(rule: DynamicKpiRule) {
+        val copyRule = rule.copy(
+            id = "DKPI-${UUID.randomUUID().toString().take(8).uppercase(Locale.ROOT)}",
+            name = "${rule.name} (Salinan)",
+            sortOrder = _state.value.dynamicKpiRules.size,
+            updatedAt = System.currentTimeMillis()
+        )
+        viewModelScope.launch {
+            repository.saveSettingConfig(DynamicKpiRuleEngine.toEntity(copyRule))
+            _snackbarMessage.value = "KPI Dinamis \"${copyRule.name}\" berhasil diduplikasi"
+        }
+    }
+
+    fun cancelDynamicKpiRuleEdit() {
+        _state.update { it.copy(editingDynamicKpiRule = null, previewDynamicKpiEvaluation = null) }
+    }
+
+    fun updateEditingDynamicKpiRule(transform: (DynamicKpiRule) -> DynamicKpiRule) {
+        var nextDraft: DynamicKpiRule? = null
+        _state.update { cur ->
+            val current = cur.editingDynamicKpiRule ?: return@update cur
+            val updated = transform(current)
+            nextDraft = updated
+            cur.copy(editingDynamicKpiRule = updated)
+        }
+        nextDraft?.let { refreshDynamicKpiPreview(it) }
+    }
+
+    private fun refreshDynamicKpiPreview(draft: DynamicKpiRule) {
+        if (draft.endDate < draft.startDate) {
+            _state.update { it.copy(previewDynamicKpiEvaluation = null) }
+            return
+        }
+        val dataset = repository.sharedDatasetFlow.value
+        val txs = dataset.transactions
+        val outlets = dataset.masterOutlets
+        val catalog = _state.value.catalog
+        val hkConfig = _state.value.hkConfig
+        val activeTargetRules = _state.value.targetRules.filter { it.isActive }
+        viewModelScope.launch {
+            val eval = withContext(Dispatchers.Default) {
+                DynamicKpiRuleEngine.evaluateRule(
+                    rule = draft,
+                    allTransactions = txs,
+                    masterOutlets = outlets,
+                    catalog = catalog,
+                    hkConfig = hkConfig,
+                    activeTargetRules = activeTargetRules
+                )
+            }
+            _state.update { cur ->
+                if (cur.editingDynamicKpiRule?.id == draft.id) {
+                    cur.copy(previewDynamicKpiEvaluation = eval)
+                } else {
+                    cur
+                }
+            }
+        }
+    }
+
+    fun saveEditingDynamicKpiRule() {
+        val draft = _state.value.editingDynamicKpiRule ?: return
+        val cleanName = draft.name.trim()
+        if (cleanName.isEmpty()) {
+            _snackbarMessage.value = "Nama KPI Dinamis wajib diisi"
+            return
+        }
+        if (draft.endDate < draft.startDate) {
+            _snackbarMessage.value = "End date tidak boleh lebih awal dari Start date"
+            return
+        }
+        val toSave = draft.copy(
+            name = cleanName,
+            shortBadge = draft.cleanBadge,
+            weightPct = draft.weightPct.coerceIn(0.0, 100.0),
+            updatedAt = System.currentTimeMillis()
+        )
+        viewModelScope.launch {
+            repository.saveSettingConfig(DynamicKpiRuleEngine.toEntity(toSave))
+            _state.update { it.copy(editingDynamicKpiRule = null, previewDynamicKpiEvaluation = null) }
+            _snackbarMessage.value = "KPI Dinamis \"$cleanName\" disimpan & otomatis aktif di seluruh layar terpilih."
+        }
+    }
+
+    fun toggleDynamicKpiRuleActive(rule: DynamicKpiRule) {
+        val updated = rule.copy(isActive = !rule.isActive, updatedAt = System.currentTimeMillis())
+        viewModelScope.launch {
+            repository.saveSettingConfig(DynamicKpiRuleEngine.toEntity(updated))
+        }
+    }
+
+    fun deleteDynamicKpiRule(rule: DynamicKpiRule) {
+        val id = DynamicKpiRuleEngine.toEntity(rule).configId
+        viewModelScope.launch {
+            repository.deleteSettingConfig(id)
+            _snackbarMessage.value = "KPI Dinamis \"${rule.name}\" dihapus"
+        }
+    }
+
+    fun exportDynamicKpiTemplateJson() {
+        val rules = _state.value.dynamicKpiRules
+        if (rules.isEmpty()) {
+            _snackbarMessage.value = "Belum ada KPI Dinamis untuk diekspor sebagai template JSON"
+            return
+        }
+        viewModelScope.launch {
+            val file = withContext(Dispatchers.IO) {
+                val jsonText = DynamicKpiRuleEngine.exportRulesToJson(rules)
+                File(repository.getExportsDir(), "template_kpi_dinamis_m245.json").apply {
+                    writeText(jsonText, Charsets.UTF_8)
+                }
+            }
+            repository.shareExportedFile(
+                file = file,
+                mimeType = "application/json",
+                subject = "Template KPI Dinamis M245 (${rules.size} aturan)",
+                chooserTitle = "Bagikan Template KPI Dinamis (.json)"
+            )
+        }
+    }
+
+    fun importDynamicKpiTemplateJson(uri: Uri?) {
+        if (uri == null) return
+        viewModelScope.launch {
+            val imported = withContext(Dispatchers.IO) {
+                val raw = try {
+                    getApplication<Application>().contentResolver
+                        .openInputStream(uri)
+                        ?.bufferedReader(Charsets.UTF_8)
+                        ?.use { it.readText() }
+                        .orEmpty()
+                } catch (_: Exception) {
+                    ""
+                }
+                DynamicKpiRuleEngine.importRulesFromJson(raw)
+            }
+            if (imported.isEmpty()) {
+                _snackbarMessage.value = "File JSON tidak memuat aturan KPI Dinamis yang valid"
+                return@launch
+            }
+            val now = System.currentTimeMillis()
+            imported.forEachIndexed { idx, r ->
+                repository.saveSettingConfig(
+                    DynamicKpiRuleEngine.toEntity(r.copy(updatedAt = now + idx))
+                )
+            }
+            _snackbarMessage.value = "${imported.size} aturan KPI Dinamis berhasil diimpor dari template JSON"
+        }
+    }
+
     /**
      * Ekspor laporan gabungan Dashboard Executive (Target, Insentif, NPL, Produk Fokus & Program Berjalan).
      */
@@ -1235,6 +1430,25 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                     )
                 )
             }
+            for (ev in summary.activeDynamicKpiEvals) {
+                val actualTxt = DynamicKpiRuleEngine.formatMetricValue(ev.rule.primaryMetric, ev.actualValue)
+                val targetTxt = if (ev.targetValue > 0.0) {
+                    DynamicKpiRuleEngine.formatMetricValue(ev.rule.primaryMetric, ev.targetValue)
+                } else {
+                    "Belum diatur di Target Setting"
+                }
+                rows.add(
+                    listOf(
+                        "KPI DINAMIS (${ev.rule.cleanBadge})",
+                        ev.rule.name, ev.rule.startDate, ev.rule.endDate, "${ev.hkRealized}/${ev.targetHk}",
+                        ev.rule.salesman.ifBlank { "Semua" },
+                        "${ev.rule.primaryMetric.label}: $targetTxt",
+                        "$actualTxt | Toko lulus ${ev.qualifiedOutletsCount}/${ev.baseOutletCount}",
+                        String.format(Locale.US, "%.1f%%", ev.overallPct),
+                        "Bobot ${ev.rule.weightPct.roundToLong()}% | Syarat ${ev.rule.outletQualifyRule.formatCondition()}"
+                    )
+                )
+            }
             repository.exportCsvAndShare("laporan_executive_komersial_m245.csv", headers, rows)
         }
     }
@@ -1303,6 +1517,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         val mustHaveRules: List<MustHaveRule>,
         val focusRules: List<FocusProductRule>,
         val programRules: List<PromoProgramRule>,
+        val dynamicKpiRules: List<DynamicKpiRule>,
         val evaluations: List<TargetRuleEvaluation>,
         val executiveSummary: ExecutiveDashboardSummary,
         val overviewNplEvals: List<NplRuleEvaluation>

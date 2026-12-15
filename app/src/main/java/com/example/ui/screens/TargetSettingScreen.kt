@@ -118,6 +118,7 @@ fun TargetSettingScreen(
             nplRules = settingsState.nplRules,
             mustHaveRules = settingsState.mustHaveRules,
             programRules = settingsState.programRules,
+            dynamicKpiRules = settingsState.dynamicKpiRules,
             isEditMode = settingsState.targetRules.any { it.id == editingRule.id },
             onUpdateDraft = onUpdateDraft,
             onSave = onSaveDraft,
@@ -352,6 +353,7 @@ private fun TargetRuleEditorForm(
     nplRules: List<NplRule>,
     mustHaveRules: List<MustHaveRule>,
     programRules: List<PromoProgramRule>,
+    dynamicKpiRules: List<com.example.domain.settings.DynamicKpiRule>,
     isEditMode: Boolean,
     onUpdateDraft: ((TargetRule) -> TargetRule) -> Unit,
     onSave: () -> Unit,
@@ -626,6 +628,7 @@ private fun TargetRuleEditorForm(
                         nplRules = nplRules,
                         mustHaveRules = mustHaveRules,
                         programRules = programRules,
+                        dynamicKpiRules = dynamicKpiRules,
                         onUpdateGlobalMetrics = { nextMetrics ->
                             onUpdateDraft { it.copy(productivityMetrics = nextMetrics) }
                         },

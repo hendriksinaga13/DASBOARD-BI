@@ -9,7 +9,8 @@ import kotlin.math.abs
 import kotlin.math.max
 
 /**
- * 6 Modul Pengaturan Komersial M245 yang digerakkan oleh 1 Mesin Bersama (SharedRuleEngine).
+ * Modul Pengaturan Komersial M245 yang digerakkan oleh 1 Mesin Bersama (SharedRuleEngine):
+ * 1 Studio KPI Dinamis (config-driven tanpa coding) + 6 modul preset standar bawaan.
  */
 enum class SettingModule(
     val key: String,
@@ -18,6 +19,13 @@ enum class SettingModule(
     val subtitle: String,
     val isImplemented: Boolean
 ) {
+    DYNAMIC_KPI(
+        key = "DYNAMIC_KPI",
+        title = "Studio KPI Dinamis",
+        shortTitle = "KPI Studio",
+        subtitle = "Buat & ubah aturan KPI visual tanpa coding — otomatis hidup di Executive, Target, Salesman, Outlet & PNG",
+        isImplemented = true
+    ),
     TARGET(
         key = "TARGET",
         title = "Target Setting",
@@ -321,6 +329,30 @@ object SharedRuleEngine {
         val divisiSubMap = HashMap<String, HashSet<String>>()
         val subProdMap = HashMap<String, LinkedHashMap<String, ProductCatalogItem>>()
 
+        // Resolve best descriptive subrandname per product key across transactions & product master
+        // so code-like subbrand strings ("0102", "SB01") never override readable subrandname values.
+        val bestSubbrandByKey = HashMap<String, String>()
+        for (r in transactions) {
+            val prodName = r.product.trim()
+            val key = r.pcode.trim().ifEmpty { prodName }
+            if (key.isEmpty() || key == "—") continue
+            val sub = r.subbrand.trim()
+            if (sub.isNotEmpty() && sub != "—") {
+                val existing = bestSubbrandByKey[key]
+                bestSubbrandByKey[key] = if (existing == null) sub else preferSubbrandName(existing, sub)
+            }
+        }
+        for (p in productMaster) {
+            val prodName = p.productName.trim()
+            val key = p.pcode.trim().ifEmpty { prodName }
+            if (key.isEmpty() || key == "—") continue
+            val sub = p.subbrand.trim()
+            if (sub.isNotEmpty() && sub != "—") {
+                val existing = bestSubbrandByKey[key]
+                bestSubbrandByKey[key] = if (existing == null) sub else preferSubbrandName(existing, sub)
+            }
+        }
+
         for (r in transactions) {
             val pk = extractPeriodKeyFromTx(r)
             if (pk.isNotBlank()) periodSet.add(pk)
@@ -333,8 +365,11 @@ object SharedRuleEngine {
                 }
             }
 
+            val prodName = r.product.trim()
+            val key = r.pcode.trim().ifEmpty { prodName }
             val div = r.divisi.trim()
-            val sub = r.subbrand.trim()
+            val rawSub = r.subbrand.trim()
+            val sub = bestSubbrandByKey[key]?.takeIf { it.isNotEmpty() && it != "—" } ?: rawSub
             if (div.isNotEmpty() && div != "—") {
                 divisiSet.add(div)
                 if (sub.isNotEmpty() && sub != "—") {
@@ -345,9 +380,7 @@ object SharedRuleEngine {
             if (r.channel.isNotBlank() && r.channel != "—") channelSet.add(r.channel.trim())
             if (r.tipe.isNotBlank() && r.tipe != "—") outletTypeSet.add(normStr(r.tipe))
 
-            val prodName = r.product.trim()
             if (prodName.isNotEmpty() && prodName != "—") {
-                val key = r.pcode.trim().ifEmpty { prodName }
                 val prodItem = ProductCatalogItem(
                     pcode = r.pcode.trim(),
                     name = prodName,
@@ -369,8 +402,10 @@ object SharedRuleEngine {
         for (p in productMaster) {
             val prodName = p.productName.trim()
             if (prodName.isEmpty() || prodName == "—") continue
+            val key = p.pcode.trim().ifEmpty { prodName }
             val div = p.divisi.trim()
-            val sub = p.subbrand.trim()
+            val rawSub = p.subbrand.trim()
+            val sub = bestSubbrandByKey[key]?.takeIf { it.isNotEmpty() && it != "—" } ?: rawSub
             if (div.isNotEmpty() && div != "—") {
                 divisiSet.add(div)
                 if (sub.isNotEmpty() && sub != "—") {
@@ -379,13 +414,13 @@ object SharedRuleEngine {
             }
             if (sub.isNotEmpty() && sub != "—") subbrandSet.add(sub)
 
-            val key = p.pcode.trim().ifEmpty { prodName }
+            val existingProd = productMap[key]
             val prodItem = ProductCatalogItem(
                 pcode = p.pcode.trim(),
                 name = prodName,
-                subbrand = sub.ifBlank { "—" },
-                divisi = div.ifBlank { "—" },
-                kemasan = p.kemasan.trim()
+                subbrand = sub.ifBlank { existingProd?.subbrand ?: "—" },
+                divisi = div.ifBlank { existingProd?.divisi ?: "—" },
+                kemasan = p.kemasan.trim().ifBlank { existingProd?.kemasan ?: "" }
             )
             productMap[key] = prodItem
             if (sub.isNotEmpty() && sub != "—") {
@@ -573,6 +608,33 @@ object SharedRuleEngine {
                 lastUpdatedAt = latest?.updatedAt,
                 statusText = statusText
             )
+        }
+    }
+
+    /**
+     * Heuristic to distinguish short subbrand codes ("0102", "SB01", "S02")
+     * from descriptive human-readable subrandname strings ("Roma Biskuit", "Energen").
+     */
+    fun isLikelySubbrandCode(value: String): Boolean {
+        val s = value.trim()
+        if (s.isEmpty() || s == "—") return true
+        if (s.all { it.isDigit() || it == '-' || it == '_' || it == '.' }) return true
+        val hasSpace = s.any { it.isWhitespace() }
+        val hasDigit = s.any { it.isDigit() }
+        return !hasSpace && hasDigit && s.length <= 5
+    }
+
+    fun preferSubbrandName(current: String, candidate: String): String {
+        val cur = current.trim()
+        val cand = candidate.trim()
+        if (cand.isEmpty() || cand == "—") return cur
+        if (cur.isEmpty() || cur == "—") return cand
+        val curIsCode = isLikelySubbrandCode(cur)
+        val candIsCode = isLikelySubbrandCode(cand)
+        return when {
+            curIsCode && !candIsCode -> cand
+            !curIsCode && candIsCode -> cur
+            else -> cur
         }
     }
 }
