@@ -52,7 +52,7 @@ object M245ExcelXlsxWriter {
                 writeEntry(
                     zip,
                     "xl/worksheets/sheet${index + 1}.xml",
-                    buildWorksheetXml(sheet)
+                    buildWorksheetXml(sheet, isFirstSheet = index == 0)
                 )
             }
         }
@@ -196,7 +196,7 @@ object M245ExcelXlsxWriter {
   </cellXfs>
 </styleSheet>"""
 
-    private fun buildWorksheetXml(sheet: XlsxSheet): String {
+    private fun buildWorksheetXml(sheet: XlsxSheet, isFirstSheet: Boolean = false): String {
         val colCount = max(sheet.headers.size, 2)
         val colWidths = DoubleArray(colCount) { 12.0 }
 
@@ -332,7 +332,8 @@ object M245ExcelXlsxWriter {
         return buildString {
             append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
             append("""<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">""")
-            append("""<sheetViews><sheetView tabSelected="1" workbookViewId="0">""")
+            // Only one sheet may be tab-selected; marking every sheet selected groups them in Excel.
+            append(if (isFirstSheet) """<sheetViews><sheetView tabSelected="1" workbookViewId="0">""" else """<sheetViews><sheetView workbookViewId="0">""")
             append("""<pane ySplit="$headerRowNum" topLeftCell="A${headerRowNum + 1}" activePane="bottomLeft" state="frozen"/>""")
             append("</sheetView></sheetViews>")
             append("""<sheetFormatPr defaultRowHeight="19"/>""")

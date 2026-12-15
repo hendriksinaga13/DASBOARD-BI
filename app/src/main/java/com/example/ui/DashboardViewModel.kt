@@ -1159,9 +1159,6 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         recomputeDashboard()
     }
 
-    fun setShowQuickActions(show: Boolean) {
-        _uiState.update { it.copy(showQuickActions = show) }
-    }
 
     fun setShowShareReport(show: Boolean) {
         _uiState.update { it.copy(showShareReport = show) }

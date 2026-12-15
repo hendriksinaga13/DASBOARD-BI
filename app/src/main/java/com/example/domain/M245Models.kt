@@ -27,11 +27,8 @@ import com.example.domain.settings.PromoProgramRule
 import com.example.domain.settings.SettingModule
 import com.example.domain.settings.SettingModuleSummary
 import com.example.domain.settings.SharedCatalog
-import com.example.domain.settings.TargetEvaluationResult
-import com.example.domain.settings.TargetPeriodConfig
 import com.example.domain.settings.TargetRule
 import com.example.domain.settings.TargetRuleEvaluation
-import com.example.domain.settings.TargetSettingSubTab
 
 enum class AppTab(val label: String, val subtitle: String) {
     OVERVIEW("Beranda", "Dashboard Executive & Overview penjualan"),
@@ -470,12 +467,6 @@ data class SettingsHubUiState(
     val previewMustHaveEvaluation: MustHaveRuleEvaluation? = null,
     val editingFocusRule: FocusProductRule? = null,
     val editingProgramRule: PromoProgramRule? = null,
-    val savedTargetPeriods: List<String> = emptyList(),
-    val selectedTargetPeriod: String = "",
-    val targetConfig: TargetPeriodConfig = TargetPeriodConfig(periodKey = ""),
-    val targetSubTab: TargetSettingSubTab = TargetSettingSubTab.GLOBAL,
-    val targetEvaluation: TargetEvaluationResult? = null,
-    val hasUnsavedTargetChanges: Boolean = false
 ) {
     val hasActiveEditor: Boolean
         get() = editingTargetRule != null ||
@@ -565,7 +556,6 @@ data class DashboardUiState(
     val isFilterExpanded: Boolean = false,
     val dimensionPickerRequest: DimensionPickerRequest? = null,
     val showMonthPicker: Boolean = false,
-    val showQuickActions: Boolean = false,
     val showShareReport: Boolean = false,
     val isSharingReport: Boolean = false,
     val showSalesmanReport: Boolean = false,

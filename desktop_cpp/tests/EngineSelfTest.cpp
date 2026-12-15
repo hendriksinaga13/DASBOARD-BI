@@ -22,6 +22,17 @@ int main() {
     assert(M245Parser::normalizeDate("2026-12-15") == "2026-12-15");
     assert(M245Parser::extractCartonSize("CAR/24") == 24);
     assert(M245Parser::extractCartonSize("car / 36") == 36);
+    // Parser alignment with Android M245ValueParser
+    assert(approxEqual(M245Parser::parseNumber("0.500"), 0.5, 1e-9));
+    assert(approxEqual(M245Parser::parseNumber("(1.500)"), -1500.0));
+    assert(approxEqual(M245Parser::parseNumber("2500-"), -2500.0));
+    assert(approxEqual(M245Parser::parseNumber("1.5E+3"), 1500.0));
+    assert(approxEqual(M245Parser::parseNumber("Rp 12.345,67"), 12345.67));
+    assert(M245Parser::normalizeDate("31/02/2025") == "31/02/2025");
+    assert(M245Parser::normalizeDate("29/02/2024") == "2024-02-29");
+    assert(M245Parser::extractCartonSize("250ML") == 0);
+    assert(M245Parser::extractCartonSize("CTN 12") == 12);
+    assert(M245Parser::extractCartonSize("24") == 24);
 
     // 2. Test LBP pipe-delimited parsing (Faktur + Return)
     const std::string lbpSample =

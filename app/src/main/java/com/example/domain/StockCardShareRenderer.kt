@@ -99,11 +99,6 @@ object StockCardShareRenderer {
         return sb.toString().trim()
     }
 
-    fun generateStockCardPng(
-        outDir: File,
-        card: StockCardEntity
-    ): File = generateStockCardPngPages(outDir, card).first()
-
     /**
      * Renders a single Stock Card into 1 or more crisp 1080px HD PNG pages using automatic
      * multi-page pagination and collapsed layout density so 50+ SKUs, photos, totals, and
@@ -825,54 +820,6 @@ object StockCardShareRenderer {
                 strokeWidth = 2f
             }
         )
-    }
-
-    private fun drawVectorMiniMap(canvas: Canvas, rect: RectF, lat: Double?, lng: Double?) {
-        val save = canvas.save()
-        canvas.clipPath(Path().apply { addRoundRect(rect, 8f, 8f, Path.Direction.CW) })
-        canvas.drawRect(rect, Paint().apply { color = colorMapBg })
-
-        val seed = ((lat ?: -6.2) * 1000.0 + (lng ?: 106.8) * 1000.0)
-        val waterPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = colorMapWater }
-        canvas.drawCircle(
-            rect.left + rect.width() * (0.2f + 0.5f * abs(sin(seed)).toFloat()),
-            rect.top + rect.height() * 0.25f,
-            rect.width() * 0.34f,
-            waterPaint
-        )
-
-        val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = colorMapGrid
-            strokeWidth = 1f
-            pathEffect = DashPathEffect(floatArrayOf(4f, 4f), 0f)
-        }
-        for (i in 1..3) {
-            val gx = rect.left + rect.width() * (i / 4f)
-            val gy = rect.top + rect.height() * (i / 4f)
-            canvas.drawLine(gx, rect.top, gx, rect.bottom, gridPaint)
-            canvas.drawLine(rect.left, gy, rect.right, gy, gridPaint)
-        }
-
-        val roadMinor = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = colorMapRoadMinor
-            strokeWidth = 3f
-        }
-        canvas.drawLine(rect.left, rect.top + rect.height() * 0.3f, rect.right, rect.top + rect.height() * 0.72f, roadMinor)
-        canvas.drawLine(rect.left + rect.width() * 0.25f, rect.top, rect.left + rect.width() * 0.75f, rect.bottom, roadMinor)
-
-        val roadMajor = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = colorMapRoadMajor
-            strokeWidth = 5f
-        }
-        canvas.drawLine(rect.left, rect.top + rect.height() * 0.65f, rect.right, rect.top + rect.height() * 0.35f, roadMajor)
-
-        val cx = rect.centerX()
-        val cy = rect.centerY()
-        canvas.drawCircle(cx, cy, 14f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = colorPinHalo })
-        canvas.drawCircle(cx, cy, 6.5f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = colorPinRed })
-        canvas.drawCircle(cx, cy, 2.5f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE })
-
-        canvas.restoreToCount(save)
     }
 
     private fun decodeSampledBitmap(path: String, reqW: Int, reqH: Int): Bitmap? {

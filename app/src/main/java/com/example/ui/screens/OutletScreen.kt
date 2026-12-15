@@ -349,7 +349,7 @@ fun OutletScreen(
                                 style = MaterialTheme.typography.titleMedium
                             )
                             Text(
-                                text = "TGT Bulanan = max(5W, 13W, LM) × $totalWeeks mgg",
+                                text = "TGT Bulanan = (50% 5W + 30% 13W + 20% LM) × $totalWeeks mgg",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,

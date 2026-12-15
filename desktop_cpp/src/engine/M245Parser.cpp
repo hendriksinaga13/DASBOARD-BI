@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <map>
 #include <set>
@@ -151,12 +152,52 @@ std::string cellAt(const std::vector<std::string>& cols, const std::map<std::str
     return fmt::trim(cols[static_cast<size_t>(idx)]);
 }
 
+bool isLeapYear(int y) {
+    return (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0);
+}
+
+int daysInMonth(int y, int m) {
+    static const int kDays[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    if (m < 1 || m > 12) return 0;
+    return (m == 2 && isLeapYear(y)) ? 29 : kDays[m - 1];
+}
+
+// Days since 1970-01-01 (proleptic Gregorian), Howard Hinnant's algorithm.
+long daysFromCivil(int y, int m, int d) {
+    y -= m <= 2 ? 1 : 0;
+    const long era = (y >= 0 ? y : y - 399) / 400;
+    const long yoe = static_cast<long>(y) - era * 400;
+    const long doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    const long doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + doe - 719468;
+}
+
+// ISO weekday: Monday=1 .. Sunday=7
+int isoWeekday(long days) {
+    long wd = (days + 3) % 7; // 1970-01-01 was a Thursday (index 3 with Monday=0)
+    if (wd < 0) wd += 7;
+    return static_cast<int>(wd) + 1;
+}
+
+int isoWeeksInYear(int y) {
+    const int jan1 = isoWeekday(daysFromCivil(y, 1, 1));
+    return (jan1 == 4 || (jan1 == 3 && isLeapYear(y))) ? 53 : 52;
+}
+
 std::string deriveWeekFromDate(const std::string& ymd) {
     if (ymd.size() < 10) return "W01";
+    int y = std::atoi(ymd.substr(0, 4).c_str());
     int m = std::atoi(ymd.substr(5, 2).c_str());
     int d = std::atoi(ymd.substr(8, 2).c_str());
-    int dayOfYear = (m - 1) * 30 + d;
-    int wk = std::clamp((dayOfYear - 1) / 7 + 1, 1, 53);
+    if (daysInMonth(y, m) == 0 || d < 1 || d > daysInMonth(y, m)) return "W01";
+    const long days = daysFromCivil(y, m, d);
+    const int ordinal = static_cast<int>(days - daysFromCivil(y, 1, 1)) + 1;
+    int wk = (ordinal - isoWeekday(days) + 10) / 7;
+    if (wk < 1) {
+        wk = isoWeeksInYear(y - 1);
+    } else if (wk > isoWeeksInYear(y)) {
+        wk = 1;
+    }
     char buf[16];
     std::snprintf(buf, sizeof(buf), "W%02d", wk);
     return std::string(buf);
@@ -165,48 +206,84 @@ std::string deriveWeekFromDate(const std::string& ymd) {
 } // namespace
 
 double M245Parser::parseNumber(const std::string& raw) {
+    // Mirrors Android M245ValueParser.toNum: currency/space stripping, (100) and 100- negatives,
+    // scientific notation, ID/EN separators and "0.500" decimal vs "450.000" thousands.
     std::string s = fmt::trim(raw);
-    if (s.empty() || s == "-" || s == "—") return 0.0;
+    if (s.empty() || s == "-" || s == "\xE2\x80\x94" || s == "\xE2\x80\x93") return 0.0;
 
-    // Strip currency prefix or spaces
     std::string cleaned;
     cleaned.reserve(s.size());
     for (char c : s) {
-        if (std::isdigit(static_cast<unsigned char>(c)) || c == '-' || c == '.' || c == ',') {
+        if (std::isdigit(static_cast<unsigned char>(c)) || c == '-' || c == '+' || c == '.' || c == ',' ||
+            c == '(' || c == ')' || c == 'e' || c == 'E') {
             cleaned.push_back(c);
         }
     }
-    if (cleaned.empty() || cleaned == "-") return 0.0;
+    // Drop leading letters such as the 'e' of a stray currency word.
+    while (!cleaned.empty() && (cleaned.front() == 'e' || cleaned.front() == 'E')) cleaned.erase(cleaned.begin());
+    if (cleaned.empty()) return 0.0;
 
-    size_t lastDot = cleaned.find_last_of('.');
-    size_t lastComma = cleaned.find_last_of(',');
-    if (lastDot != std::string::npos && lastComma != std::string::npos) {
-        if (lastComma > lastDot) {
-            // Indonesian: 1.250.000,50 -> remove dots, comma -> dot
-            cleaned.erase(std::remove(cleaned.begin(), cleaned.end(), '.'), cleaned.end());
-            std::replace(cleaned.begin(), cleaned.end(), ',', '.');
-        } else {
-            // English: 1,250,000.50 -> remove commas
-            cleaned.erase(std::remove(cleaned.begin(), cleaned.end(), ','), cleaned.end());
-        }
-    } else if (lastComma != std::string::npos) {
-        size_t after = cleaned.size() - lastComma - 1;
-        int commaCount = static_cast<int>(std::count(cleaned.begin(), cleaned.end(), ','));
-        if (commaCount == 1 && after <= 2) {
-            std::replace(cleaned.begin(), cleaned.end(), ',', '.');
-        } else {
-            cleaned.erase(std::remove(cleaned.begin(), cleaned.end(), ','), cleaned.end());
-        }
-    } else if (lastDot != std::string::npos) {
-        int dotCount = static_cast<int>(std::count(cleaned.begin(), cleaned.end(), '.'));
-        size_t after = cleaned.size() - lastDot - 1;
-        if (dotCount > 1 || (dotCount == 1 && after == 3)) {
-            cleaned.erase(std::remove(cleaned.begin(), cleaned.end(), '.'), cleaned.end());
+    bool neg = false;
+    if (cleaned.size() > 2 && cleaned.front() == '(' && cleaned.back() == ')') {
+        neg = true;
+        cleaned = cleaned.substr(1, cleaned.size() - 2);
+    }
+    cleaned.erase(std::remove(cleaned.begin(), cleaned.end(), '('), cleaned.end());
+    cleaned.erase(std::remove(cleaned.begin(), cleaned.end(), ')'), cleaned.end());
+    if (cleaned.size() > 1 && cleaned.back() == '-') {
+        neg = true;
+        cleaned.pop_back();
+    }
+    if (!cleaned.empty() && cleaned.front() == '-') {
+        neg = true;
+        cleaned.erase(cleaned.begin());
+    } else if (!cleaned.empty() && cleaned.front() == '+') {
+        cleaned.erase(cleaned.begin());
+    }
+    if (cleaned.empty()) return 0.0;
+
+    const bool scientific = cleaned.find_first_of("eE") != std::string::npos;
+    if (scientific) {
+        std::replace(cleaned.begin(), cleaned.end(), ',', '.');
+    } else {
+        cleaned.erase(std::remove(cleaned.begin(), cleaned.end(), 'e'), cleaned.end());
+        size_t lastDot = cleaned.find_last_of('.');
+        size_t lastComma = cleaned.find_last_of(',');
+        auto normalizeSingle = [](std::string& str, char sep) {
+            const int count = static_cast<int>(std::count(str.begin(), str.end(), sep));
+            if (count > 1) {
+                str.erase(std::remove(str.begin(), str.end(), sep), str.end());
+                return;
+            }
+            const size_t pos = str.find(sep);
+            std::string intPart = str.substr(0, pos);
+            std::string frac = str.substr(pos + 1);
+            const bool intNonZero = intPart.find_first_not_of('0') != std::string::npos;
+            if (frac.size() == 3 && intNonZero) {
+                str = intPart + frac;      // thousands separator
+            } else {
+                str = intPart + "." + frac; // decimal separator
+            }
+        };
+        if (lastDot != std::string::npos && lastComma != std::string::npos) {
+            if (lastComma > lastDot) {
+                cleaned.erase(std::remove(cleaned.begin(), cleaned.end(), '.'), cleaned.end());
+                std::replace(cleaned.begin(), cleaned.end(), ',', '.');
+            } else {
+                cleaned.erase(std::remove(cleaned.begin(), cleaned.end(), ','), cleaned.end());
+            }
+        } else if (lastComma != std::string::npos) {
+            normalizeSingle(cleaned, ',');
+        } else if (lastDot != std::string::npos) {
+            normalizeSingle(cleaned, '.');
         }
     }
 
     try {
-        return std::stod(cleaned);
+        size_t used = 0;
+        double v = std::stod(cleaned, &used);
+        if (used != cleaned.size() || !std::isfinite(v)) return 0.0;
+        return neg ? -std::abs(v) : v;
     } catch (...) {
         return 0.0;
     }
@@ -222,7 +299,7 @@ std::string M245Parser::normalizeDate(const std::string& raw) {
     for (char c : s) {
         if (std::isdigit(static_cast<unsigned char>(c))) {
             if (cur < 0) cur = 0;
-            cur = cur * 10 + (c - '0');
+            if (cur < 100000) cur = cur * 10 + (c - '0');
         } else if (cur >= 0) {
             nums.push_back(cur);
             cur = -1;
@@ -244,39 +321,47 @@ std::string M245Parser::normalizeDate(const std::string& raw) {
         m = nums[1];
         y = nums[2] < 100 ? (2000 + nums[2]) : nums[2];
     }
-    if (m < 1 || m > 12 || d < 1 || d > 31) return s;
+    // Calendar-valid only (rejects 31/02, 29/02 on non-leap years, etc.)
+    if (m < 1 || m > 12 || d < 1 || d > daysInMonth(y, m)) return s;
     char buf[16];
     std::snprintf(buf, sizeof(buf), "%04d-%02d-%02d", y, m, d);
     return std::string(buf);
 }
 
 int M245Parser::extractCartonSize(const std::string& kemasan) {
+    // Mirrors Android M245ValueParser.parseCartonFactor: only an explicit carton token
+    // (CAR/CTN/KRT/KARTON/DUS/BOX followed by a number) defines pcs-per-carton.
+    // Returns 0 when unknown so callers never derive cartons from e.g. "250ML".
     std::string up = fmt::toUpper(kemasan);
-    size_t pos = up.find("CAR");
-    if (pos != std::string::npos) {
-        size_t i = pos + 3;
-        while (i < up.size() && !std::isdigit(static_cast<unsigned char>(up[i]))) {
-            ++i;
-        }
-        int val = 0;
-        while (i < up.size() && std::isdigit(static_cast<unsigned char>(up[i]))) {
-            val = val * 10 + (up[i] - '0');
-            ++i;
-        }
-        if (val > 0) return val;
-    }
-    // Fallback: extract first positive integer if kemasan is numeric like "24"
-    int fallback = 0;
-    bool found = false;
-    for (char c : up) {
-        if (std::isdigit(static_cast<unsigned char>(c))) {
-            fallback = fallback * 10 + (c - '0');
-            found = true;
-        } else if (found) {
-            break;
+    static const char* kTokens[] = {"KARTON", "CAR", "CTN", "KRT", "DUS", "BOX"};
+    for (const char* token : kTokens) {
+        size_t pos = up.find(token);
+        while (pos != std::string::npos) {
+            size_t i = pos + std::strlen(token);
+            while (i < up.size() && (up[i] == ' ' || up[i] == '/' || up[i] == ':' || up[i] == '-' ||
+                                     up[i] == 'X' || up[i] == '=' || up[i] == '.')) {
+                ++i;
+            }
+            int val = 0;
+            bool any = false;
+            while (i < up.size() && std::isdigit(static_cast<unsigned char>(up[i]))) {
+                if (val < 100000) val = val * 10 + (up[i] - '0');
+                any = true;
+                ++i;
+            }
+            if (any && val > 0) return val;
+            pos = up.find(token, pos + 1);
         }
     }
-    return (fallback > 0 && fallback <= 500) ? fallback : 1;
+    // Pure numeric kemasan such as "24" is treated as pcs-per-carton.
+    std::string trimmed = fmt::trim(up);
+    if (!trimmed.empty() && std::all_of(trimmed.begin(), trimmed.end(), [](char c) {
+            return std::isdigit(static_cast<unsigned char>(c));
+        })) {
+        int v = std::atoi(trimmed.c_str());
+        if (v > 0 && v <= 10000) return v;
+    }
+    return 0;
 }
 
 ParseResult M245Parser::parseFile(const std::string& filePath, const std::string& fileId) {
@@ -415,15 +500,26 @@ ParseResult M245Parser::parseStream(std::istream& input, const std::string& file
             tx.disc1kh = std::abs(parseNumber(cellAt(cols, headerMap, "disc1kh")));
             tx.proAmount = std::abs(parseNumber(cellAt(cols, headerMap, "proamount")));
 
-            double effectiveNet = (std::abs(rawTot) > 1e-6) ? rawTot : rawAmt;
+            const bool hasTranstypeCol = headerMap.count("transtype") > 0;
             std::string rawTt = fmt::toUpper(cellAt(cols, headerMap, "transtype"));
-            bool isReturn = (!rawTt.empty() && (rawTt[0] == 'R' || rawTt.find("RET") != std::string::npos)) ||
-                            effectiveNet < 0.0 || rawQty < 0.0;
+            const double signal = (std::abs(rawTot) > 1e-6) ? rawTot : rawAmt;
+            bool isReturn = false;
+            if (hasTranstypeCol && !rawTt.empty()) {
+                // Transtype is authoritative (same rule as Android isReturnType).
+                isReturn = rawTt[0] == 'R';
+            } else {
+                isReturn = signal < 0.0 || rawQty < 0.0;
+            }
             tx.tt = isReturn ? "R" : "F";
             tx.qtyPcs = std::abs(rawQty);
-            tx.qtyCarton = tx.qtyPcs / static_cast<double>(std::max(1, tx.isiPerCarton));
-            tx.amount = std::abs(effectiveNet);
-            tx.total = tx.amount;
+            tx.qtyCarton = tx.isiPerCarton > 0 ? tx.qtyPcs / static_cast<double>(tx.isiPerCarton) : 0.0;
+            // amount = gross faktur magnitude; total = Neto magnitude (sign applied via tt).
+            tx.amount = std::abs(rawAmt) > 1e-6 ? std::abs(rawAmt) : std::abs(rawTot);
+            if (std::abs(rawTot) > 1e-6) {
+                tx.total = std::abs(rawTot);
+            } else {
+                tx.total = std::max(0.0, std::abs(rawAmt) - tx.disc - tx.disc1kh - tx.proAmount);
+            }
 
             result.transactions.push_back(std::move(tx));
         }

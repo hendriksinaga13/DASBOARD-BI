@@ -96,7 +96,6 @@ import com.example.ui.components.M245NavigationDrawerSheet
 import com.example.ui.components.M245TableScreenSkeleton
 import com.example.ui.components.MonthPickerDialog
 import com.example.ui.components.OutletProfileSheet
-import com.example.ui.components.QuickActionsSheet
 import com.example.ui.components.RayonAuditSheet
 import com.example.ui.components.SalesmanReportSheet
 import com.example.ui.components.ShareReportSheet
@@ -793,48 +792,6 @@ fun M245App(
             selectedMonths = uiState.filterState.activeMonths,
             onApply = viewModel::applyActiveMonths,
             onDismiss = { viewModel.setShowMonthPicker(false) }
-        )
-    }
-
-    if (uiState.showQuickActions) {
-        val activeCustomHk = uiState.hkConfig.activePeriod
-        val hkSummaryLabel = if (activeCustomHk != null) {
-            "${uiState.workingDaysHk} HK · ${activeCustomHk.name} (${activeCustomHk.startDate} s/d ${activeCustomHk.endDate})"
-        } else {
-            "${uiState.workingDaysHk} HK/bln · ${uiState.hkConfig.pattern.shortLabel} · ${uiState.hkConfig.holidays.size} tgl merah"
-        }
-        QuickActionsSheet(
-            hasData = uiState.computed.totalRowCount > 0 || uiState.files.isNotEmpty(),
-            fileCount = uiState.files.size,
-            surveyCount = uiState.competitorSurveys.size,
-            insightActiveCount = uiState.insightSummary.activeCount,
-            insightCriticalCount = uiState.insightSummary.criticalCount,
-            rayonAuditIssueCount = uiState.rayonAuditReport.totalFindingsBadgeCount,
-            rayonHealthPct = uiState.rayonAuditReport.healthScorePct,
-            dailyActivityTodayCount = uiState.dailyActivitySummary.todayCount,
-            stockCardTodayCount = uiState.stockCardSummary.todayCards,
-            productMasterCount = uiState.productMasterList.size,
-            hkSummaryLabel = hkSummaryLabel,
-            themeMode = uiState.themeMode,
-            onSelectThemeMode = viewModel::setThemeMode,
-            onOpenShareReport = { viewModel.setShowShareReport(true) },
-            onOpenRayonAudit = { viewModel.setShowRayonAudit(true) },
-            onNavigateDailyActivity = { viewModel.selectTab(AppTab.DAILY_ACTIVITY) },
-            onNavigateStockCard = { viewModel.selectTab(AppTab.STOCK_CARD) },
-            onImportProducts = openProductImportPicker,
-            onNavigateInsight = { viewModel.selectTab(AppTab.INSIGHT) },
-            onNavigateSurvey = { viewModel.selectTab(AppTab.SURVEY) },
-            onOpenImportDb = openDbPicker,
-            onExportDatabaseBackup = viewModel::exportDatabaseBackup,
-            onNavigateData = { viewModel.selectTab(AppTab.DATA) },
-            onExportTransactions = viewModel::exportFilteredTransactionsCsv,
-            onResetFilters = viewModel::resetFilters,
-            onNavigateSettings = {
-                settingsViewModel.openModule(null)
-                viewModel.selectTab(AppTab.PENGATURAN)
-            },
-            onResetDatabase = viewModel::resetDatabase,
-            onDismiss = { viewModel.setShowQuickActions(false) }
         )
     }
 

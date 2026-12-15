@@ -426,7 +426,9 @@ object ActivePageExportEngine {
         val kpis = listOf(
             "Jumlah Outlet" to "${M245Formatters.fmtInt(filtered.size)} (${uiState.outletTab.label})",
             "Capai Neto" to M245Formatters.compactRp(totalCapai),
-            "Target Prorata HK" to M245Formatters.compactRp(totalTgt),
+            // tgtOms is the full-month target; the HK-prorated value is pacingTgtOms.
+            "Target Bulanan" to M245Formatters.compactRp(totalTgt),
+            "Target Prorata HK" to M245Formatters.compactRp(filtered.sumOf { it.pacingTgtOms }),
             "Total Gap Bln" to M245Formatters.compactRp(totalGap),
             "Capai Karton" to "${M245Formatters.fmtDec1(totalCtn)} ktn",
             "On Track / Belum" to "$achieved / $notYet"

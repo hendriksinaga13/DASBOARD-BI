@@ -42,7 +42,9 @@ int extractWeekOrder(const std::string& weekStr) {
 std::string canonicalWeekKey(const TransactionRecord& tx) {
     char buf[32];
     int wk = extractWeekOrder(tx.week);
-    std::string yr = tx.periode.size() >= 4 ? tx.periode.substr(0, 4) : "0000";
+    // Year from the transaction day (periode may be "P11" / "11" without a year).
+    std::string yr = tx.day.size() >= 4 ? tx.day.substr(0, 4)
+                   : (tx.periode.size() >= 4 ? tx.periode.substr(0, 4) : "0000");
     std::snprintf(buf, sizeof(buf), "%s-W%02d", yr.c_str(), wk);
     return std::string(buf);
 }
@@ -228,6 +230,7 @@ DashboardSnapshot M245AnalyticsEngine::computeDashboard(
         std::string tipe;
         double capaiOmset = 0.0;
         double capaiCarton = 0.0;
+        bool hasSale = false;
         std::string lastOrderDate;
     };
 
@@ -238,6 +241,7 @@ DashboardSnapshot M245AnalyticsEngine::computeDashboard(
         std::unordered_set<std::string> oaSet;
         std::unordered_set<std::string> invoiceSet;
         std::unordered_set<std::string> daySet;
+        std::unordered_set<std::string> ecSet;   // distinct day|outlet visits with faktur
         int lineCount = 0;
     };
 
@@ -262,6 +266,7 @@ DashboardSnapshot M245AnalyticsEngine::computeDashboard(
     std::unordered_set<std::string> globalOaSet;
     std::unordered_set<std::string> globalInvoiceSet;
     std::unordered_set<std::string> globalDaySet;
+    std::unordered_set<std::string> globalEcSet;
     std::unordered_map<std::string, OutletAgg> outletMap;
     std::unordered_map<std::string, SalesmanAgg> salesmanMap;
     std::unordered_map<std::string, ProductAgg> productMap;
@@ -280,8 +285,11 @@ DashboardSnapshot M245AnalyticsEngine::computeDashboard(
         if (tx.tt == "F") {
             kpi.grossFaktur += tx.amount;
             globalOaSet.insert(tx.outletKey);
-            if (!tx.invoice.empty()) globalInvoiceSet.insert(tx.invoice);
-            if (!tx.day.empty()) globalDaySet.insert(tx.day);
+            if (!tx.invoice.empty() && tx.invoice != "-") globalInvoiceSet.insert(tx.invoice);
+            if (!tx.day.empty()) {
+                globalDaySet.insert(tx.day);
+                globalEcSet.insert(tx.day + "|" + tx.outletKey);
+            }
         } else {
             kpi.grossReturn += tx.amount;
         }
@@ -299,6 +307,7 @@ DashboardSnapshot M245AnalyticsEngine::computeDashboard(
         }
         oa.capaiOmset += omset;
         oa.capaiCarton += carton;
+        if (tx.tt == "F") oa.hasSale = true;
         if (tx.tt == "F" && tx.day > oa.lastOrderDate) {
             oa.lastOrderDate = tx.day;
         }
@@ -311,8 +320,11 @@ DashboardSnapshot M245AnalyticsEngine::computeDashboard(
         sa.lineCount++;
         if (tx.tt == "F") {
             sa.oaSet.insert(tx.outletKey);
-            if (!tx.invoice.empty()) sa.invoiceSet.insert(tx.invoice);
-            if (!tx.day.empty()) sa.daySet.insert(tx.day);
+            if (!tx.invoice.empty() && tx.invoice != "-") sa.invoiceSet.insert(tx.invoice);
+            if (!tx.day.empty()) {
+                sa.daySet.insert(tx.day);
+                sa.ecSet.insert(tx.day + "|" + tx.outletKey);
+            }
         }
 
         // Product
@@ -353,7 +365,8 @@ DashboardSnapshot M245AnalyticsEngine::computeDashboard(
     kpi.masterCount = static_cast<int>(masterByKey.size());
     kpi.invoices = static_cast<int>(globalInvoiceSet.size());
     kpi.activeDays = static_cast<int>(globalDaySet.size());
-    kpi.efektifCall = (kpi.activeDays > 0) ? (static_cast<double>(kpi.invoices) / static_cast<double>(kpi.activeDays)) : 0.0;
+    // EC = distinct outlet visits with faktur per active day (same definition as Android).
+    kpi.efektifCall = (kpi.activeDays > 0) ? (static_cast<double>(globalEcSet.size()) / static_cast<double>(kpi.activeDays)) : 0.0;
     kpi.retRatePct = (kpi.grossFaktur > 1e-6) ? (kpi.grossReturn / kpi.grossFaktur * 100.0) : 0.0;
 
     const int elapsedHk = (kpi.activeDays == 0)
@@ -411,7 +424,8 @@ DashboardSnapshot M245AnalyticsEngine::computeDashboard(
             ? OutletHealthStatus::DI_BAWAH_TARGET
             : OutletHealthStatus::TERCAPAI;
 
-        snap.outletAktif.push_back(row);
+        // Return-only outlets (no faktur in the period) are not counted as "Aktif".
+        if (oa.hasSale) snap.outletAktif.push_back(row);
         snap.outletSemua.push_back(std::move(row));
     }
 
@@ -473,17 +487,20 @@ DashboardSnapshot M245AnalyticsEngine::computeDashboard(
     });
 
     // 5. Salesman Table (11 columns)
-    double totalAbsOmset = std::abs(kpi.omset) > 1e-6 ? kpi.omset : 1.0;
+    const double totalOmsetForShare = kpi.omset;
+    auto sharePctOf = [totalOmsetForShare](double v) {
+        return (totalOmsetForShare > 1e-6) ? (v / totalOmsetForShare) * 100.0 : 0.0;
+    };
     for (const auto& kv : salesmanMap) {
         const auto& sa = kv.second;
         SalesmanRow row;
         row.salesman = sa.salesman;
         row.omset = sa.omset;
-        row.sharePct = (sa.omset / totalAbsOmset) * 100.0;
+        row.sharePct = sharePctOf(sa.omset);
         row.qtyCarton = sa.qtyCarton;
         row.oa = static_cast<int>(sa.oaSet.size());
         row.invoices = static_cast<int>(sa.invoiceSet.size());
-        row.efektifCall = !sa.daySet.empty() ? (static_cast<double>(row.invoices) / static_cast<double>(sa.daySet.size())) : 0.0;
+        row.efektifCall = !sa.daySet.empty() ? (static_cast<double>(sa.ecSet.size()) / static_cast<double>(sa.daySet.size())) : 0.0;
         row.lineCount = sa.lineCount;
 
         auto hIt = salesmanHistory.find(sa.salesman);
@@ -510,7 +527,7 @@ DashboardSnapshot M245AnalyticsEngine::computeDashboard(
         row.kemasan = pa.kemasan;
         row.qtyCarton = pa.qtyCarton;
         row.omset = pa.omset;
-        row.sharePct = (pa.omset / totalAbsOmset) * 100.0;
+        row.sharePct = sharePctOf(pa.omset);
         row.lineCount = pa.lineCount;
 
         auto hIt = productHistory.find(pa.key);
@@ -528,14 +545,14 @@ DashboardSnapshot M245AnalyticsEngine::computeDashboard(
 
     // 7. Channels & Regions
     for (const auto& kv : channelMap) {
-        snap.channels.push_back({kv.first, kv.second, (kv.second / totalAbsOmset) * 100.0});
+        snap.channels.push_back({kv.first, kv.second, sharePctOf(kv.second)});
     }
     std::sort(snap.channels.begin(), snap.channels.end(), [](const ChannelShareRow& a, const ChannelShareRow& b) {
         return a.omset > b.omset;
     });
 
     for (const auto& kv : regionMap) {
-        snap.regions.push_back({kv.first, kv.second.omset, (kv.second.omset / totalAbsOmset) * 100.0, static_cast<int>(kv.second.oaSet.size()), kv.second.lineCount});
+        snap.regions.push_back({kv.first, kv.second.omset, sharePctOf(kv.second.omset), static_cast<int>(kv.second.oaSet.size()), kv.second.lineCount});
     }
     std::sort(snap.regions.begin(), snap.regions.end(), [](const RegionRow& a, const RegionRow& b) {
         return a.omset > b.omset;

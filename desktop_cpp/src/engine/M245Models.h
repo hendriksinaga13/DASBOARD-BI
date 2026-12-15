@@ -35,7 +35,7 @@ struct TransactionRecord {
     std::string divisi;
     double qtyPcs = 0.0;
     double qtyCarton = 0.0;
-    double amount = 0.0;    // Net/Omset amount (unsigned magnitude; signed by tt == "F" ? + : -)
+    double amount = 0.0;    // Gross faktur amount (unsigned magnitude)
     double disc = 0.0;
     double disc1kh = 0.0;
     double proAmount = 0.0;
@@ -45,8 +45,10 @@ struct TransactionRecord {
     std::string kecamatan;
     std::string kelurahan;
 
+    // Canonical omset = Neto (total after discounts); falls back to gross amount when no total.
     double signedOmset() const {
-        return (tt == "F") ? amount : -amount;
+        const double net = (total > 1e-9) ? total : amount;
+        return (tt == "F") ? net : -net;
     }
 
     double signedCarton() const {
