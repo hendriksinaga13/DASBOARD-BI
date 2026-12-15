@@ -72,11 +72,13 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.example.R
 import com.example.data.local.ProductMasterEntity
+import com.example.data.local.SkuRecencySummaryEntity
 import com.example.data.local.StockCardEntity
 import com.example.domain.DailyActivityAnalytics
 import com.example.domain.DailyLocationHelper
 import com.example.domain.DailyPhotoMeta
 import com.example.domain.OutletMonitoringRow
+import com.example.domain.SalesmanDivisionCoverage
 import com.example.domain.StockCardEngine
 import com.example.domain.StockCardItem
 import com.example.domain.StockCardPrefill
@@ -94,8 +96,11 @@ fun StockCardFormSheet(
     prefill: StockCardPrefill?,
     outletOptions: List<OutletMonitoringRow>,
     productMaster: List<ProductMasterEntity>,
+    skuRecencyCatalog: List<SkuRecencySummaryEntity>,
     fallbackProductNames: List<String>,
-    onComputeSuggestedItems: (outletKey: String, outletName: String) -> List<StockCardItem>,
+    onResolveSalesmanCoverage: (salesmanName: String, outletKey: String, outletName: String) -> SalesmanDivisionCoverage,
+    onComputeSuggestedItems: (outletKey: String, outletName: String, salesmanName: String) -> List<StockCardItem>,
+    onEnrichManualSku: (outletKey: String, outletName: String, pcode: String, productName: String, divisi: String, unit: String) -> StockCardItem,
     onCreateCameraTarget: () -> Pair<File, Uri>,
     onFinalizeCameraPhoto: (File, (String) -> Unit) -> Unit,
     onImportGalleryPhotos: (List<Uri>, (List<String>) -> Unit) -> Unit,
@@ -154,15 +159,31 @@ fun StockCardFormSheet(
             else emptyList()
         )
     }
+    val activeCoverage = remember(salesman, outletKey, outletName) {
+        onResolveSalesmanCoverage(salesman, outletKey, outletName)
+    }
+
     var items by remember(editingCard?.id, prefill?.outletKey) {
         mutableStateOf(
             when {
                 editingCard != null -> StockCardEngine.parseItems(editingCard.itemsJson)
                 prefill != null && (prefill.outletKey.isNotBlank() || prefill.outletName.isNotBlank()) ->
-                    onComputeSuggestedItems(prefill.outletKey, prefill.outletName)
-                else -> onComputeSuggestedItems("", "")
+                    onComputeSuggestedItems(prefill.outletKey, prefill.outletName, prefill.salesman)
+                else -> onComputeSuggestedItems("", "", "")
             }
         )
+    }
+
+    LaunchedEffect(activeCoverage.salesmanName, activeCoverage.coveredMatchKeys, activeCoverage.source) {
+        if (editingCard == null) {
+            val hasAnyEditedQty = items.any { it.currentStock > 0.0 || it.actualOrder > 0.0 || it.manualSuggestionOverride }
+            if (!hasAnyEditedQty) {
+                val refreshed = onComputeSuggestedItems(outletKey, outletName, salesman)
+                if (refreshed.isNotEmpty()) {
+                    items = refreshed
+                }
+            }
+        }
     }
 
     var showOutletPicker by remember { mutableStateOf(false) }
@@ -612,19 +633,46 @@ fun StockCardFormSheet(
                 // SKU Table Editor (Stok, Saran Order, Order / Realisasi)
                 StockCardItemsTableEditor(
                     items = items,
+                    coverage = activeCoverage,
                     onItemsChange = { items = it },
                     onAddSkuClick = { showSkuPicker = true },
                     onAutoFillSuggestedFromHistory = {
-                        val suggested = onComputeSuggestedItems(outletKey, outletName)
+                        val suggested = onComputeSuggestedItems(outletKey, outletName, salesman)
                         if (suggested.isEmpty()) {
                             onMessage("Belum ada data SKU LBP yang tersedia")
                         } else {
-                            val existingKeys = items.map { it.productName.trim().lowercase(Locale.ROOT) }.toSet()
+                            val suggestedByName = suggested.associateBy { it.productName.trim().lowercase(Locale.ROOT) }
+                            val refreshedExisting = items.map { existing ->
+                                val fresh = suggestedByName[existing.productName.trim().lowercase(Locale.ROOT)]
+                                if (fresh != null) {
+                                    val updated = existing.copy(
+                                        avgWeeklyQty = fresh.avgWeeklyQty,
+                                        targetMonthlyQty = fresh.targetMonthlyQty,
+                                        mtdNetQty = fresh.mtdNetQty
+                                    )
+                                    updated.copy(
+                                        suggestedOrder = StockCardEngine.recomputeSuggestedOrderForStock(
+                                            item = updated,
+                                            newStock = updated.currentStock
+                                        )
+                                    )
+                                } else {
+                                    existing
+                                }
+                            }
+                            val existingKeys = refreshedExisting.map { it.productName.trim().lowercase(Locale.ROOT) }.toSet()
                             val additions = suggested.filter {
                                 !existingKeys.contains(it.productName.trim().lowercase(Locale.ROOT))
                             }
-                            items = StockCardEngine.sortItemsByDivision(items + additions)
-                            onMessage("${additions.size} SKU terbaru LBP ditambahkan (urut divisi terkecil)")
+                            items = StockCardEngine.sortItemsByDivision(refreshedExisting + additions)
+                            val covNote = if (activeCoverage.isFiltered) " (${activeCoverage.shortDivisionsLabel})" else ""
+                            onMessage(
+                                if (additions.isNotEmpty()) {
+                                    "${additions.size} SKU ditambahkan & saran target disegarkan$covNote"
+                                } else {
+                                    "Saran target disegarkan untuk ${refreshedExisting.size} SKU$covNote"
+                                }
+                            )
                         }
                     }
                 )
@@ -690,15 +738,18 @@ fun StockCardFormSheet(
                 outletNo = picked.outletNo
                 outletName = picked.name
                 outletType = picked.tipe.takeIf { it != "—" }.orEmpty()
-                salesman = picked.salesman.takeIf { it != "—" }.orEmpty()
+                val resolvedPickedSalesman = picked.salesman.takeIf { it != "—" }.orEmpty()
+                salesman = resolvedPickedSalesman
                 rayon = picked.rayon.takeIf { it != "—" }.orEmpty()
                 kabupaten = picked.kabupaten.takeIf { it != "—" }.orEmpty()
                 val hasAnyEditedQty = items.any { it.currentStock > 0.0 || it.actualOrder > 0.0 || it.manualSuggestionOverride }
                 if (items.isEmpty() || !hasAnyEditedQty) {
-                    val autoItems = onComputeSuggestedItems(picked.key, picked.name)
+                    val autoItems = onComputeSuggestedItems(picked.key, picked.name, resolvedPickedSalesman)
                     if (autoItems.isNotEmpty()) {
                         items = autoItems
-                        onMessage("${autoItems.size} SKU terbaru LBP dimuat (urut divisi terkecil) untuk ${picked.name}")
+                        val cov = onResolveSalesmanCoverage(resolvedPickedSalesman, picked.key, picked.name)
+                        val covSuffix = if (cov.isFiltered) " · ${cov.badgeText}" else ""
+                        onMessage("${autoItems.size} SKU dimuat untuk ${picked.name}$covSuffix")
                     }
                 }
                 showOutletPicker = false
@@ -710,20 +761,16 @@ fun StockCardFormSheet(
     if (showSkuPicker) {
         StockCardSkuPickerDialog(
             productMaster = productMaster,
+            skuRecencyCatalog = skuRecencyCatalog,
             fallbackProductNames = fallbackProductNames,
+            coverage = activeCoverage,
             onPick = { pcode, name, divisi, unit ->
                 val dup = items.any { it.productName.equals(name, ignoreCase = true) }
                 if (dup) {
                     onMessage("$name sudah ada di tabel")
                 } else {
-                    items = StockCardEngine.sortItemsByDivision(
-                        items + StockCardItem(
-                            pcode = pcode,
-                            productName = name,
-                            divisi = divisi,
-                            unit = unit
-                        )
-                    )
+                    val enriched = onEnrichManualSku(outletKey, outletName, pcode, name, divisi, unit)
+                    items = StockCardEngine.sortItemsByDivision(items + enriched)
                 }
                 showSkuPicker = false
             },

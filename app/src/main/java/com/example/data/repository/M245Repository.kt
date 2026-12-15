@@ -45,6 +45,7 @@ import com.example.domain.DbImportCategory
 import com.example.domain.DbImportInspection
 import com.example.domain.DbImportMode
 import com.example.domain.DbSourceFormat
+import com.example.domain.LAST_FILTER_SESSION_SETTING_KEY
 import java.io.BufferedReader
 import java.io.File
 import java.io.FileOutputStream
@@ -83,13 +84,18 @@ class M245Repository(
     val dailyActivityCategoriesFlow: Flow<List<DailyActivityCategoryEntity>> = dao.observeDailyActivityCategories()
     val productMasterFlow: Flow<List<ProductMasterEntity>> = dao.observeProductMaster()
     val stockCardsFlow: Flow<List<StockCardEntity>> = dao.observeStockCards()
-    val topRecentSkusFlow: Flow<List<SkuRecencySummaryEntity>> = dao.observeTopRecentSkus(50)
+    val topRecentSkusFlow: Flow<List<SkuRecencySummaryEntity>> = dao.observeTopRecentSkus(2000)
 
     val sharedDatasetFlow: kotlinx.coroutines.flow.StateFlow<SharedDatasetSnapshot>
         get() {
-            M245SharedDatasetCache.ensureStarted(dao)
+            M245SharedDatasetCache.ensureStarted(dao, M245Database.getInstance(appContext))
             return M245SharedDatasetCache.snapshot
         }
+
+    suspend fun ensureFiscalPeriodsNormalizedIfNeeded(): Boolean = withContext(Dispatchers.IO) {
+        val db = M245Database.getInstance(appContext)
+        M245RollupEngine.normalizeLegacyFiscalPeriodsIfNeeded(db, dao)
+    }
 
     suspend fun importDocumentUri(
         uri: Uri,
@@ -509,6 +515,14 @@ class M245Repository(
 
     suspend fun getLastUsedFilterPresetOnce(): FilterPresetEntity? = withContext(Dispatchers.IO) {
         dao.getLastUsedFilterPresetOnce()
+    }
+
+    suspend fun getSavedFilterSessionJsonOnce(): String? = withContext(Dispatchers.IO) {
+        dao.getSettingValueOnce(LAST_FILTER_SESSION_SETTING_KEY)
+    }
+
+    suspend fun saveFilterSessionJson(json: String) = withContext(Dispatchers.IO) {
+        dao.upsertSetting(AppSettingEntity(LAST_FILTER_SESSION_SETTING_KEY, json))
     }
 
     suspend fun saveFilterPreset(preset: FilterPresetEntity) = withContext(Dispatchers.IO) {

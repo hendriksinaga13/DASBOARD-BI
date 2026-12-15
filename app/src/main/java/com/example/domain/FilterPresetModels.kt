@@ -10,6 +10,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 const val LAST_USED_FILTER_PRESET_ID = "__LAST_GLOBAL_FILTER__"
+const val LAST_FILTER_SESSION_SETTING_KEY = "last_filter_session_v2"
 
 enum class FilterDimensionGroup(
     val title: String,
@@ -117,7 +118,7 @@ object FilterStateCodec {
             val monthsArr = root.optJSONArray("activeMonths")
             if (monthsArr != null) {
                 for (i in 0 until monthsArr.length()) {
-                    val m = monthsArr.optString(i, "").trim()
+                    val m = M245Formatters.normalizeFiscalPeriod(monthsArr.optString(i, ""))
                     if (m.isNotEmpty()) activeMonths.add(m)
                 }
             }
@@ -134,7 +135,12 @@ object FilterStateCodec {
                     val arr = selObj.optJSONArray(key) ?: continue
                     val set = LinkedHashSet<String>()
                     for (i in 0 until arr.length()) {
-                        val v = arr.optString(i, "").trim()
+                        val rawV = arr.optString(i, "").trim()
+                        val v = if (dim == FilterDimension.PERIODE) {
+                            M245Formatters.normalizeFiscalPeriod(rawV)
+                        } else {
+                            rawV
+                        }
                         if (v.isNotEmpty()) set.add(v)
                     }
                     if (set.isNotEmpty()) selections[dim] = set
@@ -166,20 +172,44 @@ object FilterStateCodec {
     fun sanitizeAgainstDataset(
         saved: FilterState,
         allMonths: List<String>,
-        availableOptions: Map<FilterDimension, List<String>>
+        availableOptions: Map<FilterDimension, List<String>>,
+        explicitAllMonths: Boolean = false
     ): FilterState {
-        val validMonths = if (allMonths.isEmpty()) {
-            saved.activeMonths
-        } else {
-            val intersection = saved.activeMonths.intersect(allMonths.toSet())
-            if (intersection.isNotEmpty()) intersection else allMonths.toSet()
+        val normalizedSavedMonths = saved.activeMonths
+            .mapNotNull { M245Formatters.normalizeFiscalPeriod(it).takeIf { p -> p.isNotEmpty() } }
+            .toSet()
+
+        val validMonths = when {
+            allMonths.isEmpty() -> normalizedSavedMonths
+            explicitAllMonths -> allMonths.toSet()
+            else -> {
+                val intersection = normalizedSavedMonths.intersect(allMonths.toSet())
+                if (intersection.isNotEmpty()) intersection else allMonths.toSet()
+            }
         }
 
-        val cleanedSelections = LinkedHashMap<FilterDimension, Set<String>>()
-        for ((dim, chosen) in saved.selections) {
+        val cleanedSelections = sanitizeSelectionsMap(saved.selections, availableOptions)
+
+        return saved.copy(
+            activeMonths = validMonths,
+            selections = cleanedSelections
+        )
+    }
+
+    fun sanitizeSelectionsMap(
+        selections: Map<FilterDimension, Set<String>>,
+        availableOptions: Map<FilterDimension, List<String>>
+    ): Map<FilterDimension, Set<String>> {
+        val cleaned = LinkedHashMap<FilterDimension, Set<String>>()
+        for ((dim, chosen) in selections) {
+            val normalizedChosen = if (dim == FilterDimension.PERIODE) {
+                chosen.mapNotNull { M245Formatters.normalizeFiscalPeriod(it).takeIf { p -> p.isNotEmpty() } }.toSet()
+            } else {
+                chosen
+            }
             val availList = availableOptions[dim].orEmpty()
             if (availList.isEmpty()) {
-                if (chosen.isNotEmpty()) cleanedSelections[dim] = chosen
+                if (normalizedChosen.isNotEmpty()) cleaned[dim] = normalizedChosen
                 continue
             }
             val availByKey = availList.associateBy { opt ->
@@ -187,18 +217,14 @@ object FilterStateCodec {
                 else opt.trim().lowercase(Locale.ROOT)
             }
             val valid = LinkedHashSet<String>()
-            for (c in chosen) {
+            for (c in normalizedChosen) {
                 val key = if (dim == FilterDimension.RAYON) RayonNormalizationEngine.normalizeKey(c)
                 else c.trim().lowercase(Locale.ROOT)
                 availByKey[key]?.let { valid.add(it) }
             }
-            if (valid.isNotEmpty()) cleanedSelections[dim] = valid
+            if (valid.isNotEmpty()) cleaned[dim] = valid
         }
-
-        return saved.copy(
-            activeMonths = validMonths,
-            selections = cleanedSelections
-        )
+        return cleaned
     }
 
     fun summarizeSelection(values: Set<String>, maxFirstLen: Int = 14): String {
@@ -299,5 +325,198 @@ object FilterStateCodec {
             if (f == fromDate.trim() && t == toDate.trim()) return preset
         }
         return null
+    }
+}
+
+/**
+ * Snapshot lengkap pengaturan filter & kontrol tampilan lintas sesi aplikasi.
+ * Disimpan langsung (0ms delay) ke app_settings agar setelah app ditutup & dibuka lagi,
+ * seluruh filter global, filter khusus per-tab, dan preferensi view tetap identik.
+ */
+data class FilterSessionSnapshot(
+    val globalFilter: FilterState = FilterState(),
+    val explicitAllMonths: Boolean = false,
+    val localFilters: Map<FilterScope, LocalFilterState> = emptyMap(),
+    val activePresetId: String? = null,
+    val executiveFilterType: ExecutiveFilterType = ExecutiveFilterType.ALL,
+    val pvmDim: PvmDim = PvmDim.SUBBRAND,
+    val trendMode: TrendMode = TrendMode.DAY,
+    val trendMetric: TrendMetric = TrendMetric.RUPIAH,
+    val salesmanChartType: SalesmanChartType = SalesmanChartType.SCATTER,
+    val outletTab: OutletTab = OutletTab.AKTIF,
+    val outletViewMode: OutletViewMode = OutletViewMode.CARD,
+    val outletSortBy: OutletSortBy = OutletSortBy.OMSET_DESC,
+    val outletHealthFilter: OutletHealthFilter = OutletHealthFilter.ALL,
+    val outletMissionFilter: OutletMissionFilter = OutletMissionFilter.ALL,
+    val outletSearchQuery: String = "",
+    val productTab: ProductTab = ProductTab.SKU,
+    val productViewMode: ProductViewMode = ProductViewMode.CARD,
+    val productSortBy: ProductSortBy = ProductSortBy.OMSET_DESC,
+    val productQuickFilter: ProductQuickFilter = ProductQuickFilter.ALL,
+    val productSearchQuery: String = "",
+    val salesmanTab: SalesmanTab = SalesmanTab.SALESMAN,
+    val salesmanQuickFilter: SalesmanQuickFilter = SalesmanQuickFilter.ALL,
+    val salesmanSortCol: SalesmanSortCol = SalesmanSortCol.OMSET,
+    val salesmanSortDesc: Boolean = true,
+    val salesmanSearchQuery: String = ""
+)
+
+object FilterSessionCodec {
+
+    fun encode(snapshot: FilterSessionSnapshot): String {
+        val root = JSONObject()
+        root.put("version", 2)
+        root.put("globalFilter", JSONObject(FilterStateCodec.encode(snapshot.globalFilter)))
+        root.put("explicitAllMonths", snapshot.explicitAllMonths)
+        if (!snapshot.activePresetId.isNullOrBlank()) {
+            root.put("activePresetId", snapshot.activePresetId)
+        }
+
+        val localsObj = JSONObject()
+        for ((scope, local) in snapshot.localFilters) {
+            if (local.isEmpty) continue
+            val item = JSONObject()
+            item.put("query", local.query.trim())
+            item.put("transType", local.transType.code)
+            val selObj = JSONObject()
+            for ((dim, values) in local.selections) {
+                if (values.isEmpty()) continue
+                val arr = JSONArray()
+                values.sorted().forEach { arr.put(it) }
+                selObj.put(dim.key, arr)
+            }
+            item.put("selections", selObj)
+            localsObj.put(scope.name, item)
+        }
+        root.put("localFilters", localsObj)
+
+        root.put("executiveFilterType", snapshot.executiveFilterType.name)
+        root.put("pvmDim", snapshot.pvmDim.name)
+        root.put("trendMode", snapshot.trendMode.name)
+        root.put("trendMetric", snapshot.trendMetric.name)
+        root.put("salesmanChartType", snapshot.salesmanChartType.name)
+        root.put("outletTab", snapshot.outletTab.name)
+        root.put("outletViewMode", snapshot.outletViewMode.name)
+        root.put("outletSortBy", snapshot.outletSortBy.name)
+        root.put("outletHealthFilter", snapshot.outletHealthFilter.name)
+        root.put("outletMissionFilter", snapshot.outletMissionFilter.name)
+        root.put("outletSearchQuery", snapshot.outletSearchQuery)
+        root.put("productTab", snapshot.productTab.name)
+        root.put("productViewMode", snapshot.productViewMode.name)
+        root.put("productSortBy", snapshot.productSortBy.name)
+        root.put("productQuickFilter", snapshot.productQuickFilter.name)
+        root.put("productSearchQuery", snapshot.productSearchQuery)
+        root.put("salesmanTab", snapshot.salesmanTab.name)
+        root.put("salesmanQuickFilter", snapshot.salesmanQuickFilter.name)
+        root.put("salesmanSortCol", snapshot.salesmanSortCol.name)
+        root.put("salesmanSortDesc", snapshot.salesmanSortDesc)
+        root.put("salesmanSearchQuery", snapshot.salesmanSearchQuery)
+        return root.toString()
+    }
+
+    fun decode(json: String): FilterSessionSnapshot? {
+        if (json.isBlank()) return null
+        return runCatching {
+            val root = JSONObject(json)
+            val globalObj = root.optJSONObject("globalFilter")
+            val globalFilter = if (globalObj != null) {
+                FilterStateCodec.decode(globalObj.toString())
+            } else {
+                FilterStateCodec.decode(json)
+            }
+            val explicitAllMonths = root.optBoolean("explicitAllMonths", false)
+            val activePresetId = root.optString("activePresetId", "").trim().ifBlank { null }
+
+            val localFilters = LinkedHashMap<FilterScope, LocalFilterState>()
+            val localsObj = root.optJSONObject("localFilters")
+            if (localsObj != null) {
+                val scopeKeys = localsObj.keys()
+                while (scopeKeys.hasNext()) {
+                    val scopeName = scopeKeys.next()
+                    val scope = FilterScope.entries.firstOrNull {
+                        it.name.equals(scopeName, ignoreCase = true)
+                    } ?: continue
+                    val item = localsObj.optJSONObject(scopeName) ?: continue
+                    val q = item.optString("query", "").trim()
+                    val ttCode = item.optString("transType", "ALL").trim()
+                    val tt = TransTypeFilter.entries.firstOrNull {
+                        it.code.equals(ttCode, ignoreCase = true)
+                    } ?: TransTypeFilter.ALL
+                    val selMap = LinkedHashMap<FilterDimension, Set<String>>()
+                    val selObj = item.optJSONObject("selections")
+                    if (selObj != null) {
+                        val dimKeys = selObj.keys()
+                        while (dimKeys.hasNext()) {
+                            val dk = dimKeys.next()
+                            val dim = FilterDimension.entries.firstOrNull {
+                                it.key.equals(dk, ignoreCase = true)
+                            } ?: continue
+                            val arr = selObj.optJSONArray(dk) ?: continue
+                            val set = LinkedHashSet<String>()
+                            for (i in 0 until arr.length()) {
+                                val rawV = arr.optString(i, "").trim()
+                                val v = if (dim == FilterDimension.PERIODE) {
+                                    M245Formatters.normalizeFiscalPeriod(rawV)
+                                } else {
+                                    rawV
+                                }
+                                if (v.isNotEmpty()) set.add(v)
+                            }
+                            if (set.isNotEmpty()) selMap[dim] = set
+                        }
+                    }
+                    val local = LocalFilterState(query = q, transType = tt, selections = selMap)
+                    if (!local.isEmpty) localFilters[scope] = local
+                }
+            }
+
+            fun <T : Enum<T>> parseEnum(entries: List<T>, key: String, fallback: T): T {
+                val raw = root.optString(key, "").trim()
+                if (raw.isEmpty()) return fallback
+                return entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: fallback
+            }
+
+            FilterSessionSnapshot(
+                globalFilter = globalFilter,
+                explicitAllMonths = explicitAllMonths,
+                localFilters = localFilters,
+                activePresetId = activePresetId,
+                executiveFilterType = parseEnum(ExecutiveFilterType.entries, "executiveFilterType", ExecutiveFilterType.ALL),
+                pvmDim = parseEnum(PvmDim.entries, "pvmDim", PvmDim.SUBBRAND),
+                trendMode = parseEnum(TrendMode.entries, "trendMode", TrendMode.DAY),
+                trendMetric = parseEnum(TrendMetric.entries, "trendMetric", TrendMetric.RUPIAH),
+                salesmanChartType = parseEnum(SalesmanChartType.entries, "salesmanChartType", SalesmanChartType.SCATTER),
+                outletTab = parseEnum(OutletTab.entries, "outletTab", OutletTab.AKTIF),
+                outletViewMode = parseEnum(OutletViewMode.entries, "outletViewMode", OutletViewMode.CARD),
+                outletSortBy = parseEnum(OutletSortBy.entries, "outletSortBy", OutletSortBy.OMSET_DESC),
+                outletHealthFilter = parseEnum(OutletHealthFilter.entries, "outletHealthFilter", OutletHealthFilter.ALL),
+                outletMissionFilter = parseEnum(OutletMissionFilter.entries, "outletMissionFilter", OutletMissionFilter.ALL),
+                outletSearchQuery = root.optString("outletSearchQuery", ""),
+                productTab = parseEnum(ProductTab.entries, "productTab", ProductTab.SKU),
+                productViewMode = parseEnum(ProductViewMode.entries, "productViewMode", ProductViewMode.CARD),
+                productSortBy = parseEnum(ProductSortBy.entries, "productSortBy", ProductSortBy.OMSET_DESC),
+                productQuickFilter = parseEnum(ProductQuickFilter.entries, "productQuickFilter", ProductQuickFilter.ALL),
+                productSearchQuery = root.optString("productSearchQuery", ""),
+                salesmanTab = parseEnum(SalesmanTab.entries, "salesmanTab", SalesmanTab.SALESMAN),
+                salesmanQuickFilter = parseEnum(SalesmanQuickFilter.entries, "salesmanQuickFilter", SalesmanQuickFilter.ALL),
+                salesmanSortCol = parseEnum(SalesmanSortCol.entries, "salesmanSortCol", SalesmanSortCol.OMSET),
+                salesmanSortDesc = root.optBoolean("salesmanSortDesc", true),
+                salesmanSearchQuery = root.optString("salesmanSearchQuery", "")
+            )
+        }.getOrNull()
+    }
+
+    fun sanitizeLocalFilters(
+        localFilters: Map<FilterScope, LocalFilterState>,
+        availableOptions: Map<FilterDimension, List<String>>
+    ): Map<FilterScope, LocalFilterState> {
+        if (localFilters.isEmpty()) return emptyMap()
+        val cleaned = LinkedHashMap<FilterScope, LocalFilterState>()
+        for ((scope, local) in localFilters) {
+            val nextSel = FilterStateCodec.sanitizeSelectionsMap(local.selections, availableOptions)
+            val nextLocal = local.copy(selections = nextSel)
+            if (!nextLocal.isEmpty) cleaned[scope] = nextLocal
+        }
+        return cleaned
     }
 }

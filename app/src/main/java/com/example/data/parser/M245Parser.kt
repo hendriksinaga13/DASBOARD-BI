@@ -72,7 +72,7 @@ object M245Parser {
         "kecamatan" to listOf("kecamatan", "kec"),
         "kelurahan" to listOf("kelurahan", "desa"),
         "week" to listOf("week", "minggu"),
-        "periode" to listOf("periode", "period")
+        "periode" to listOf("periode", "period", "prd", "per", "periode penjualan", "periode faktur", "fiscal period")
     )
 
     private val DMP_ALIASES: Map<String, List<String>> = mapOf(
@@ -280,11 +280,11 @@ object M245Parser {
             val product = cell("product").ifBlank { "(tanpa nama)" }
             val pcode = cell("pcode").ifBlank { product }
             val periodeRaw = cell("periode")
-            val periode = periodeRaw.ifBlank { dayIso.substring(0, 7) }
+            val periode = com.example.domain.M245Formatters.normalizeFiscalPeriod(periodeRaw)
             val weekRaw = cell("week")
             val week = weekRaw.ifBlank { computeIsoWeekLabel(dayIso) }
 
-            months.add(periode)
+            if (periode.isNotEmpty()) months.add(periode)
 
             records.add(
                 TransactionEntity(
@@ -418,8 +418,8 @@ object M245Parser {
             val o = rowsArr.optJSONObject(i) ?: continue
             val day = o.optString("day", "")
             if (day.isBlank()) continue
-            val periode = o.optString("periode", day.take(7))
-            months.add(periode)
+            val periode = com.example.domain.M245Formatters.normalizeFiscalPeriod(o.optString("periode", ""))
+            if (periode.isNotEmpty()) months.add(periode)
             val outletNo = o.optString("outletNo", "")
             val outletName = o.optString("outlet", "(tanpa nama)")
             rows.add(
@@ -737,10 +737,10 @@ object M245Parser {
                     val outletName = intern(cell("outlet").ifBlank { "(tanpa nama)" })
                     val product = intern(cell("product").ifBlank { "(tanpa nama)" })
                     val pcode = intern(cell("pcode").ifBlank { product })
-                    val periode = intern(cell("periode").ifBlank { dayIso.substring(0, 7) })
+                    val periode = intern(com.example.domain.M245Formatters.normalizeFiscalPeriod(cell("periode")))
                     val week = intern(cell("week").ifBlank { computeIsoWeekLabel(dayIso) })
 
-                    months.add(periode)
+                    if (periode.isNotEmpty()) months.add(periode)
 
                     batch.add(
                         TransactionEntity(

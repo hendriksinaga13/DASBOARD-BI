@@ -23,6 +23,8 @@ import com.example.domain.DbImportCategory
 import com.example.domain.DbImportInspection
 import com.example.domain.DbSourceFormat
 import com.example.domain.DbTransferPayload
+import com.example.domain.M245AnalyticsEngine
+import com.example.domain.M245Formatters
 import java.io.File
 import java.util.Locale
 import kotlin.math.abs
@@ -1077,8 +1079,9 @@ object M245DatabaseTransferEngine {
             val sampleLimit = rowsArr.length().coerceAtMost(5000)
             for (i in 0 until sampleLimit) {
                 val o = rowsArr.optJSONObject(i) ?: continue
-                val p = o.optString("periode").ifBlank { o.optString("day").take(7) }
-                if (p.isNotBlank()) periods.add(p)
+                val rawP = o.optString("periode").ifBlank { o.optString("period") }
+                val p = M245Formatters.normalizeFiscalPeriod(rawP)
+                if (p.isNotEmpty()) periods.add(p)
             }
         }
 
@@ -1108,7 +1111,7 @@ object M245DatabaseTransferEngine {
             dailyActivityCount = dailyActivityCount,
             dailyCategoryCount = dailyCategoryCount,
             stockCardCount = stockCardCount,
-            detectedPeriods = periods.sorted()
+            detectedPeriods = periods.sortedWith { a, b -> M245AnalyticsEngine.comparePeriods(a, b) }
         )
     }
 
@@ -1144,8 +1147,9 @@ object M245DatabaseTransferEngine {
                     val o = rowsArr.optJSONObject(i) ?: continue
                     val day = normalizeDateIso(o.optString("day", o.optString("tanggal", "")))
                     if (day.isBlank()) continue
-                    val periode = o.optString("periode", "").ifBlank { day.take(7) }
-                    months.add(periode)
+                    val rawPeriode = o.optString("periode", "").ifBlank { o.optString("period", "") }
+                    val periode = M245Formatters.normalizeFiscalPeriod(rawPeriode)
+                    if (periode.isNotEmpty()) months.add(periode)
                     val outletNo = o.optString("outletNo", o.optString("outlet_no", ""))
                     val outletName = o.optString("outlet", "(tanpa nama)")
                     val qty = o.optDouble("qty", 0.0).safeDouble()
@@ -1208,7 +1212,9 @@ object M245DatabaseTransferEngine {
                             sizeBytes = file.length(),
                             rowCount = transactions.size,
                             errorCount = 0,
-                            monthsCsv = months.sorted().joinToString(","),
+                            monthsCsv = months
+                                .sortedWith { a, b -> M245AnalyticsEngine.comparePeriods(a, b) }
+                                .joinToString(","),
                             uploadedAt = now
                         )
                     )
@@ -1674,7 +1680,7 @@ object M245DatabaseTransferEngine {
     private fun extractDistinctPeriods(db: SQLiteDatabase, table: String): List<String> {
         val cols = listColumns(db, table)
         val colMap = cols.associateBy { norm(it) }
-        val periodeCol = colMap["periode"] ?: colMap["period"]
+        val periodeCol = colMap["periode"] ?: colMap["period"] ?: colMap["prd"] ?: colMap["per"]
         val periods = LinkedHashSet<String>()
         if (periodeCol != null) {
             db.rawQuery(
@@ -1682,12 +1688,12 @@ object M245DatabaseTransferEngine {
                 null
             ).use { c ->
                 while (c.moveToNext()) {
-                    val v = c.getString(0)?.trim().orEmpty()
+                    val v = M245Formatters.normalizeFiscalPeriod(c.getString(0))
                     if (v.isNotEmpty()) periods.add(v)
                 }
             }
         }
-        return periods.sorted()
+        return periods.sortedWith { a, b -> M245AnalyticsEngine.comparePeriods(a, b) }
     }
 
     private fun readUploadedFilesTable(db: SQLiteDatabase, table: String): List<UploadedFileEntity> {
@@ -1704,7 +1710,14 @@ object M245DatabaseTransferEngine {
                         sizeBytes = lng(c, idx, "sizebytes", "size"),
                         rowCount = lng(c, idx, "rowcount", "rows").toInt(),
                         errorCount = lng(c, idx, "errorcount", "errors").toInt(),
-                        monthsCsv = str(c, idx, "monthscsv", "months"),
+                        monthsCsv = str(c, idx, "monthscsv", "months")
+                            .split(",")
+                            .asSequence()
+                            .map { M245Formatters.normalizeFiscalPeriod(it) }
+                            .filter { it.isNotEmpty() }
+                            .distinct()
+                            .sortedWith { a, b -> M245AnalyticsEngine.comparePeriods(a, b) }
+                            .joinToString(","),
                         uploadedAt = lng(c, idx, "uploadedat").takeIf { it > 0L } ?: System.currentTimeMillis()
                     )
                 )
@@ -1725,7 +1738,9 @@ object M245DatabaseTransferEngine {
                 val rawDay = str(c, idx, "day", "tanggalfaktur", "tanggal", "tglfaktur", "tgl", "date")
                 val day = normalizeDateIso(rawDay)
                 if (day.isBlank()) continue
-                val periode = str(c, idx, "periode", "period").ifBlank { day.take(7) }
+                val periode = M245Formatters.normalizeFiscalPeriod(
+                    str(c, idx, "periode", "period", "prd", "per")
+                )
                 val tt = str(c, idx, "tt", "transtype", "tipetransaksi").ifBlank { "F" }.uppercase(Locale.ROOT)
                 val outletNo = str(c, idx, "outletno", "nooutlet", "kodeoutlet", "kodepelanggan")
                 val outlet = str(c, idx, "outlet", "namaoutlet", "namatoko", "customer").ifBlank { "(tanpa nama)" }

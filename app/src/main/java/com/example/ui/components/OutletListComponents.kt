@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.EditNote
+import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material3.HorizontalDivider
@@ -32,9 +33,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -42,6 +46,9 @@ import com.example.data.local.OutletFollowUpEntity
 import com.example.domain.M245Formatters
 import com.example.domain.OutletFollowUpStatus
 import com.example.domain.OutletHealthStatus
+import com.example.domain.OutletMissionEngine
+import com.example.domain.OutletMissionPillarStatus
+import com.example.domain.OutletMissionSummary
 import com.example.domain.OutletMonitoringRow
 import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.LocalBiColors
@@ -49,6 +56,7 @@ import com.example.ui.theme.LocalBiColors
 private val OUTLET_COL_NAME_W = 196.dp
 private val OUTLET_COL_UNIT_W = 68.dp
 private val OUTLET_COL_NUM_W = 92.dp
+private val OUTLET_COL_MISSION_W = 160.dp
 
 data class OutletTotals(
     val avg5wOms: Double,
@@ -66,11 +74,36 @@ data class OutletTotals(
 )
 
 @Composable
+fun OutletMissionListHeaderBar(
+    totalCount: Int,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.primary,
+        shape = RoundedCornerShape(12.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("outlet_mission_list_header")
+    ) {
+        Text(
+            text = "RINCIAN PER OUTLET (${M245Formatters.fmtInt(totalCount)} TOKO)",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.ExtraBold,
+            letterSpacing = 0.5.sp,
+            color = MaterialTheme.colorScheme.onPrimary,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+        )
+    }
+}
+
+@Composable
 fun OutletSummaryCard(
     row: OutletMonitoringRow,
     followUp: OutletFollowUpEntity?,
     onClick: () -> Unit,
     onTogglePriority: () -> Unit,
+    indexNumber: Int = 0,
+    showSalesmanMeta: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val bi = LocalBiColors.current
@@ -78,96 +111,119 @@ fun OutletSummaryCard(
     val followStatus = OutletFollowUpStatus.fromCode(followUp?.status)
     val hasNote = !followUp?.note.isNullOrBlank() || !followUp?.nextVisitDate.isNullOrBlank()
 
-    val (healthBg, healthFg) = when (row.healthStatus) {
-        OutletHealthStatus.TERCAPAI -> bi.positiveContainer to bi.positive
-        OutletHealthStatus.DI_BAWAH_TARGET -> bi.warningContainer to bi.warning
-        OutletHealthStatus.BELUM_BELI -> bi.negativeContainer to bi.negative
-    }
-    val progress = when {
-        row.tgtOms > 0.0 -> (row.capaiOms / row.tgtOms).toFloat().coerceIn(0f, 1f)
-        row.capaiOms > 0.0 -> 1f
-        else -> 0f
+    val isOaActive = row.oaFlag == 1
+    val oaLabel = if (isOaActive) "OA" else "NON OA"
+    val oaBg = if (isOaActive) bi.positiveContainer else bi.negativeContainer
+    val oaFg = if (isOaActive) bi.positive else bi.negative
+    val gapColor = if (row.gapOms >= 0.0) bi.positive else bi.negative
+    val mutedColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val inkColor = MaterialTheme.colorScheme.onSurface
+
+    val w5Str = M245Formatters.compactFieldAmount(row.avg5wOms, uppercaseSuffix = true)
+    val w13Str = M245Formatters.compactFieldAmount(row.avg13wOms, uppercaseSuffix = true)
+    val lmStr = M245Formatters.compactFieldAmount(row.avgLmOms, uppercaseSuffix = true)
+    val mtdStr = M245Formatters.compactFieldAmount(row.capaiOms, uppercaseSuffix = true)
+    val gapStr = M245Formatters.compactFieldAmount(row.gapOms, uppercaseSuffix = true, showPlus = true)
+
+    val numPrefix = if (indexNumber > 0) "${indexNumber.toString().padStart(2, '0')}. " else ""
+    val recencyText = M245Formatters.formatOrderRecency(row.lastOrderDate, row.daysSinceLastOrder)
+    val resolvedInsight = row.mission.actionInsight.ifBlank {
+        if (row.mission.hasAnyApplicable) {
+            OutletMissionEngine.synthesizeInsight(row.mission, row.gapOms).first
+        } else {
+            ""
+        }
     }
 
     Surface(
         color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(14.dp),
         border = BorderStroke(
-            width = if (isPriority) 1.dp else 0.75.dp,
-            color = if (isPriority) bi.warning.copy(alpha = 0.55f) else bi.borderSubtle.copy(alpha = 0.85f)
+            width = if (isPriority) 1.15.dp else 0.75.dp,
+            color = if (isPriority) bi.warning.copy(alpha = 0.65f) else bi.borderSubtle.copy(alpha = 0.9f)
         ),
-        shadowElevation = 1.dp,
+        shadowElevation = 0.5.dp,
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
             .testTag("outlet_card_${row.key}")
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 14.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(start = 13.dp, end = 4.dp, top = 3.dp, bottom = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
         ) {
-            // Top Row: Name + Metadata + Priority Toggle
+            // Row 1: "01. Nama Toko [Tipe]" + "[OA/NON OA]" + "GAP: -1JT" + Priority Star (48dp touch target)
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.Top
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(
+                Row(
                     modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Surface(color = healthBg, shape = CircleShape) {
+                    Text(
+                        text = "$numPrefix${row.name}",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.5.sp,
+                        color = inkColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (row.tipe.isNotBlank() && row.tipe != "—") {
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            shape = RoundedCornerShape(5.dp)
+                        ) {
                             Text(
-                                text = row.healthStatus.label,
+                                text = row.tipe,
                                 style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = healthFg,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
                             )
                         }
-                        if (followStatus != OutletFollowUpStatus.NONE) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                                shape = CircleShape
-                            ) {
-                                Text(
-                                    text = followStatus.label,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                )
-                            }
-                        }
                     }
+                }
 
-                    Text(
-                        text = row.name,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                Spacer(modifier = Modifier.width(6.dp))
 
+                Surface(
+                    color = oaBg,
+                    shape = RoundedCornerShape(6.dp)
+                ) {
                     Text(
-                        text = buildString {
-                            if (row.outletNo.isNotBlank()) append("#${row.outletNo} · ")
-                            append(row.salesman.ifBlank { "—" })
-                            if (row.rayon != "—") append(" · ${row.rayon}")
-                            if (row.tipe != "—") append(" · ${row.tipe}")
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        text = oaLabel,
+                        fontFamily = JetBrainsMono,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 10.sp,
+                        color = oaFg,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                     )
                 }
+
+                Spacer(modifier = Modifier.width(6.dp))
+
+                Text(
+                    text = buildAnnotatedString {
+                        withStyle(SpanStyle(color = mutedColor, fontWeight = FontWeight.SemiBold, fontSize = 10.5.sp)) {
+                            append("GAP:")
+                        }
+                        withStyle(SpanStyle(color = gapColor, fontWeight = FontWeight.ExtraBold, fontSize = 12.5.sp)) {
+                            append(gapStr)
+                        }
+                    },
+                    fontFamily = JetBrainsMono,
+                    maxLines = 1
+                )
 
                 IconButton(
                     onClick = onTogglePriority,
@@ -178,149 +234,118 @@ fun OutletSummaryCard(
                     Icon(
                         imageVector = if (isPriority) Icons.Default.Star else Icons.Default.StarBorder,
                         contentDescription = if (isPriority) "Hapus prioritas" else "Tandai prioritas",
-                        tint = if (isPriority) bi.warning else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(22.dp)
+                        tint = if (isPriority) bi.warning else mutedColor.copy(alpha = 0.7f),
+                        modifier = Modifier.size(19.dp)
                     )
                 }
             }
 
-            // Target vs Realisasi Progress
-            Column(
+            // Row 2: Order Terakhir: X hari lalu (dd/MM/yyyy) + optional Salesman/FollowUp meta
+            val metaLine = buildString {
+                append(recencyText)
+                if (showSalesmanMeta && row.salesman.isNotBlank() && row.salesman != "—") {
+                    append(" · ${row.salesman}")
+                }
+                if (followStatus != OutletFollowUpStatus.NONE) {
+                    append(" · [${followStatus.label}]")
+                }
+            }
+            Text(
+                text = metaLine,
+                style = MaterialTheme.typography.bodySmall,
+                fontSize = 11.5.sp,
+                color = mutedColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(end = 9.dp)
+            )
+
+            // Row 3: Single-line benchmark & MTD strip
+            // "AVG 5W: 2JT | 13W: 3JT | LM: 2.5JT | MTD: 12JT"
+            val metricsLine = buildAnnotatedString {
+                withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = inkColor)) {
+                    append("AVG 5W:$w5Str")
+                }
+                withStyle(SpanStyle(color = mutedColor.copy(alpha = 0.55f))) { append(" | ") }
+                withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = inkColor)) {
+                    append("13W:$w13Str")
+                }
+                withStyle(SpanStyle(color = mutedColor.copy(alpha = 0.55f))) { append(" | ") }
+                withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = inkColor)) {
+                    append("LM:$lmStr")
+                }
+                withStyle(SpanStyle(color = mutedColor.copy(alpha = 0.55f))) { append(" | ") }
+                withStyle(SpanStyle(fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.primary)) {
+                    append("MTD:$mtdStr")
+                }
+            }
+            Text(
+                text = metricsLine,
+                fontFamily = JetBrainsMono,
+                fontSize = 10.5.sp,
+                letterSpacing = (-0.25).sp,
+                lineHeight = 15.sp,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(end = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.Bottom
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.Bottom,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Text(
-                            text = M245Formatters.compactRp(row.capaiOms),
-                            fontFamily = JetBrainsMono,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 15.sp,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = "/ ${M245Formatters.compactRp(row.tgtOms)}",
-                            fontFamily = JetBrainsMono,
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                    .padding(top = 1.dp, end = 9.dp)
+            )
 
-                    Text(
-                        text = "${if (row.gapOms >= 0) "+" else ""}${M245Formatters.compactRp(row.gapOms)}",
-                        fontFamily = JetBrainsMono,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 12.sp,
-                        color = if (row.gapOms >= 0.0) bi.positive else bi.negative
-                    )
-                }
-
-                LinearProgressIndicator(
-                    progress = { progress },
+            // Rows 4-7: Numbered 1-4 Mission Checklist (PRODUK FOKUS, NPL, PROGRAM BERJALAN, MUST HAVE SKU)
+            if (row.mission.hasAnyApplicable) {
+                HorizontalDivider(
+                    color = bi.borderSubtle.copy(alpha = 0.7f),
+                    modifier = Modifier.padding(top = 3.dp, bottom = 2.dp, end = 9.dp)
+                )
+                OutletMissionChecklistPanel(
+                    mission = row.mission,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(6.dp)
-                        .clip(CircleShape),
-                    color = when (row.healthStatus) {
-                        OutletHealthStatus.TERCAPAI -> bi.positive
-                        OutletHealthStatus.DI_BAWAH_TARGET -> bi.warning
-                        OutletHealthStatus.BELUM_BELI -> bi.negative
-                    },
-                    trackColor = MaterialTheme.colorScheme.surfaceVariant
+                        .padding(end = 9.dp)
                 )
             }
 
-            // Bottom Mini Metrics Strip
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(end = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                MetricTag("5W ${M245Formatters.compactRp(row.avg5wOms, false)}")
-                MetricTag("LM ${M245Formatters.compactRp(row.avgLmOms, false)}")
-                if (row.elapsedHk in 1 until row.targetHk && row.pacingTgtOms > 0.0) {
-                    MetricTag("MTD ${M245Formatters.compactRp(row.pacingTgtOms, false)}")
-                }
-                MetricTag("${M245Formatters.fmtDec1(row.capaiCtn)} Ktn", accentPurple = true)
-                Spacer(modifier = Modifier.weight(1f))
-                if (row.lastOrderDate.isNotBlank()) {
+            // Row 8: Actionable Cross-Pillar Insight Callout
+            if (resolvedInsight.isNotBlank()) {
+                OutletMissionInsightBox(
+                    insightText = resolvedInsight,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp, end = 9.dp)
+                )
+            }
+
+            // Optional compact Visit Note Preview (only when saved)
+            if (followUp != null && hasNote) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 2.dp, end = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.EditNote,
+                        contentDescription = null,
+                        tint = bi.warning,
+                        modifier = Modifier.size(14.dp)
+                    )
                     Text(
-                        text = M245Formatters.fmtDateId(row.lastOrderDate),
-                        fontFamily = JetBrainsMono,
-                        fontSize = 10.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1
+                        text = buildString {
+                            if (followUp.note.isNotBlank()) append(followUp.note.trim())
+                            if (followUp.nextVisitDate.isNotBlank()) {
+                                if (isNotEmpty()) append(" · ")
+                                append("Jadwal ${M245Formatters.fmtDateSlash(followUp.nextVisitDate)}")
+                            }
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        fontSize = 11.sp,
+                        color = bi.warning,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
-
-            // Visit Note Preview (if saved)
-            if (hasNote && followUp != null) {
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(end = 8.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.EditNote,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Text(
-                            text = buildString {
-                                if (followUp.note.isNotBlank()) append(followUp.note.trim())
-                                if (followUp.nextVisitDate.isNotBlank()) {
-                                    if (isNotEmpty()) append(" · ")
-                                    append("Jadwal ${M245Formatters.fmtDateId(followUp.nextVisitDate)}")
-                                }
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
         }
-    }
-}
-
-@Composable
-private fun MetricTag(text: String, accentPurple: Boolean = false) {
-    val bi = LocalBiColors.current
-    Surface(
-        color = if (accentPurple) bi.purpleContainer else MaterialTheme.colorScheme.surfaceVariant,
-        shape = RoundedCornerShape(6.dp)
-    ) {
-        Text(
-            text = text,
-            fontFamily = JetBrainsMono,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = if (accentPurple) bi.purple else MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
-        )
     }
 }
 
@@ -345,6 +370,10 @@ fun OutletTableHeader(scrollState: ScrollState) {
             OutletHeaderCell("TGT BLN", OUTLET_COL_NUM_W, TextAlign.End)
             OutletHeaderCell("CAPAI", OUTLET_COL_NUM_W, TextAlign.End)
             OutletHeaderCell("GAP", OUTLET_COL_NUM_W, TextAlign.End)
+            OutletHeaderCell("PRODUK FOKUS", OUTLET_COL_MISSION_W, TextAlign.Start)
+            OutletHeaderCell("NPL", OUTLET_COL_MISSION_W, TextAlign.Start)
+            OutletHeaderCell("PROGRAM", OUTLET_COL_MISSION_W, TextAlign.Start)
+            OutletHeaderCell("MUST HAVE SKU", OUTLET_COL_MISSION_W, TextAlign.Start)
         }
     }
 }
@@ -437,6 +466,11 @@ fun OutletDualRowCard(
                     )
                 }
             }
+
+            OutletMissionTableCell(row.mission.focus)
+            OutletMissionTableCell(row.mission.npl)
+            OutletMissionTableCell(row.mission.program)
+            OutletMissionTableCell(row.mission.mustHave)
         }
     }
 }
@@ -498,6 +532,7 @@ fun OutletTotalFooterCard(
                     )
                 }
             }
+            Spacer(modifier = Modifier.width(OUTLET_COL_MISSION_W * 4))
         }
     }
 }
@@ -568,4 +603,364 @@ private fun OutletGapCell(text: String, isPositive: Boolean) {
             .width(OUTLET_COL_NUM_W)
             .padding(horizontal = 4.dp)
     )
+}
+
+@Composable
+private fun OutletMissionTableCell(status: OutletMissionPillarStatus) {
+    val bi = LocalBiColors.current
+    val fg = when {
+        !status.isApplicable -> MaterialTheme.colorScheme.onSurfaceVariant
+        status.isComplete -> bi.positive
+        status.fulfilledCount > 0 -> bi.warning
+        else -> bi.negative
+    }
+    Column(
+        modifier = Modifier
+            .width(OUTLET_COL_MISSION_W)
+            .padding(horizontal = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Text(
+            text = status.scoreText,
+            fontFamily = JetBrainsMono,
+            fontWeight = FontWeight.Bold,
+            fontSize = 10.5.sp,
+            color = fg
+        )
+        Text(
+            text = if (status.isApplicable) status.missingText else "—",
+            style = MaterialTheme.typography.bodySmall,
+            fontSize = 10.5.sp,
+            lineHeight = 13.5.sp,
+            color = if (status.isComplete) bi.positive else MaterialTheme.colorScheme.onSurface,
+            softWrap = true
+        )
+    }
+}
+
+@Composable
+fun OutletMissionChecklistPanel(
+    mission: OutletMissionSummary,
+    modifier: Modifier = Modifier
+) {
+    val activePillars = buildList {
+        if (mission.focus.isApplicable) add("PRODUK FOKUS" to mission.focus)
+        if (mission.npl.isApplicable) add("NPL" to mission.npl)
+        if (mission.program.isApplicable) add("PROGRAM BERJALAN" to mission.program)
+        if (mission.mustHave.isApplicable) add("MUST HAVE SKU" to mission.mustHave)
+    }
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(2.5.dp)
+    ) {
+        activePillars.forEachIndexed { idx, (label, status) ->
+            MissionNumberedPillarRow(
+                number = idx + 1,
+                title = label,
+                status = status
+            )
+        }
+    }
+}
+
+@Composable
+private fun MissionNumberedPillarRow(
+    number: Int,
+    title: String,
+    status: OutletMissionPillarStatus
+) {
+    val bi = LocalBiColors.current
+    val inkColor = MaterialTheme.colorScheme.onSurface
+    val labelColor = if (status.isComplete) bi.positive else inkColor
+    val bodyColor = if (status.isComplete) bi.positive else inkColor
+
+    Text(
+        text = buildAnnotatedString {
+            withStyle(
+                SpanStyle(
+                    fontFamily = JetBrainsMono,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 11.sp,
+                    color = labelColor
+                )
+            ) {
+                append("$number. $title ${status.scoreText} : ")
+            }
+            withStyle(
+                SpanStyle(
+                    fontWeight = if (status.isComplete) FontWeight.Bold else FontWeight.Normal,
+                    fontSize = 11.5.sp,
+                    color = bodyColor
+                )
+            ) {
+                append(if (status.isComplete) "-" else status.missingText)
+            }
+        },
+        lineHeight = 16.sp,
+        softWrap = true,
+        modifier = Modifier.fillMaxWidth()
+    )
+}
+
+@Composable
+fun OutletMissionInsightBox(
+    insightText: String,
+    modifier: Modifier = Modifier
+) {
+    val primary = MaterialTheme.colorScheme.primary
+    val container = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.52f)
+    val onContainer = MaterialTheme.colorScheme.onPrimaryContainer
+
+    Surface(
+        color = container,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(0.75.dp, primary.copy(alpha = 0.28f)),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 9.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.Lightbulb,
+                contentDescription = "Insight",
+                tint = primary,
+                modifier = Modifier
+                    .padding(top = 1.dp)
+                    .size(14.dp)
+            )
+            Text(
+                text = buildAnnotatedString {
+                    withStyle(SpanStyle(fontWeight = FontWeight.ExtraBold, color = primary)) {
+                        append("Insight: ")
+                    }
+                    withStyle(SpanStyle(fontWeight = FontWeight.Medium, color = onContainer)) {
+                        append(insightText)
+                    }
+                },
+                style = MaterialTheme.typography.bodySmall,
+                fontSize = 11.5.sp,
+                lineHeight = 16.sp,
+                softWrap = true,
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}
+
+@Composable
+fun OutletMissionDetailCard(
+    mission: OutletMissionSummary,
+    tipe: String,
+    monitoring: OutletMonitoringRow? = null,
+    modifier: Modifier = Modifier
+) {
+    val bi = LocalBiColors.current
+    val resolvedInsight = mission.actionInsight.ifBlank {
+        if (mission.hasAnyApplicable) {
+            OutletMissionEngine.synthesizeInsight(mission, monitoring?.gapOms ?: 0.0).first
+        } else {
+            ""
+        }
+    }
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(0.75.dp, bi.borderSubtle),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("outlet_mission_detail_card")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Kartu Misi Outlet",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = if (tipe.isNotBlank() && tipe != "—") {
+                            "Program & MHS sesuai Tipe: $tipe · Fokus & NPL berlaku umum"
+                        } else {
+                            "Evaluasi Produk Fokus, NPL, Program Berjalan & Must Have SKU"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (monitoring != null) {
+                    val isOa = monitoring.oaFlag == 1
+                    val gapStr = M245Formatters.compactFieldAmount(monitoring.gapOms, uppercaseSuffix = true, showPlus = true)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Surface(
+                            color = if (isOa) bi.positiveContainer else bi.negativeContainer,
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text(
+                                text = if (isOa) "OA" else "NON OA",
+                                fontFamily = JetBrainsMono,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 10.sp,
+                                color = if (isOa) bi.positive else bi.negative,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                        Text(
+                            text = "GAP:$gapStr",
+                            fontFamily = JetBrainsMono,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 11.5.sp,
+                            color = if (monitoring.gapOms >= 0.0) bi.positive else bi.negative
+                        )
+                    }
+                } else if (mission.hasAnyApplicable) {
+                    val isDone = !mission.hasPendingMission
+                    Surface(
+                        color = if (isDone) bi.positiveContainer else bi.warningContainer,
+                        shape = CircleShape
+                    ) {
+                        Text(
+                            text = "${mission.totalFulfilled}/${mission.totalItems}",
+                            fontFamily = JetBrainsMono,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp,
+                            color = if (isDone) bi.positive else bi.warning,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+            }
+
+            if (monitoring != null) {
+                val w5Str = M245Formatters.compactFieldAmount(monitoring.avg5wOms, uppercaseSuffix = true)
+                val w13Str = M245Formatters.compactFieldAmount(monitoring.avg13wOms, uppercaseSuffix = true)
+                val lmStr = M245Formatters.compactFieldAmount(monitoring.avgLmOms, uppercaseSuffix = true)
+                val mtdStr = M245Formatters.compactFieldAmount(monitoring.capaiOms, uppercaseSuffix = true)
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "AVG 5W:$w5Str | 13W:$w13Str | LM:$lmStr | MTD:$mtdStr",
+                        fontFamily = JetBrainsMono,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 10.5.sp,
+                        letterSpacing = (-0.2).sp,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                    )
+                }
+            }
+
+            if (!mission.hasAnyApplicable) {
+                Text(
+                    text = "Belum ada aturan Produk Fokus, NPL, Program Berjalan, atau Must Have SKU yang aktif untuk outlet ini.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                val activePillars = buildList {
+                    if (mission.focus.isApplicable) add("PRODUK FOKUS" to mission.focus)
+                    if (mission.npl.isApplicable) add("NPL" to mission.npl)
+                    if (mission.program.isApplicable) add("PROGRAM BERJALAN" to mission.program)
+                    if (mission.mustHave.isApplicable) add("MUST HAVE SKU" to mission.mustHave)
+                }
+                activePillars.forEachIndexed { idx, (title, st) ->
+                    MissionDetailPillarBlock(
+                        number = idx + 1,
+                        title = title,
+                        status = st
+                    )
+                }
+                if (resolvedInsight.isNotBlank()) {
+                    OutletMissionInsightBox(insightText = resolvedInsight)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MissionDetailPillarBlock(
+    number: Int,
+    title: String,
+    status: OutletMissionPillarStatus
+) {
+    val bi = LocalBiColors.current
+    val (bg, fg) = when {
+        status.isComplete -> bi.positiveContainer to bi.positive
+        status.fulfilledCount > 0 -> bi.warningContainer to bi.warning
+        else -> bi.negativeContainer to bi.negative
+    }
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "$number. $title",
+                    fontFamily = JetBrainsMono,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Surface(color = bg, shape = CircleShape) {
+                    Text(
+                        text = status.scoreText,
+                        fontFamily = JetBrainsMono,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 10.5.sp,
+                        color = fg,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                    )
+                }
+            }
+            Text(
+                text = if (status.isComplete) {
+                    "Belum Tercapai: - (Semua terpenuhi)"
+                } else {
+                    "Belum Tercapai: ${status.missingText}"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.SemiBold,
+                color = if (status.isComplete) bi.positive else bi.negative,
+                softWrap = true
+            )
+            if (status.fulfilledLabels.isNotEmpty()) {
+                Text(
+                    text = "Sudah Tercapai: ${status.fulfilledLabels.joinToString(", ")}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    softWrap = true
+                )
+            }
+        }
+    }
 }

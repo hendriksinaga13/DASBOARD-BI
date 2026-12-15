@@ -150,6 +150,9 @@ interface M245Dao {
     @Query("SELECT * FROM app_settings")
     suspend fun getAllSettingsOnce(): List<AppSettingEntity>
 
+    @Query("SELECT settingValue FROM app_settings WHERE settingKey = :key LIMIT 1")
+    suspend fun getSettingValueOnce(key: String): String?
+
     @Query("SELECT * FROM setting_configs ORDER BY updatedAt DESC")
     suspend fun getAllSettingConfigsOnce(): List<SettingConfigEntity>
 
@@ -527,10 +530,10 @@ interface M245Dao {
     suspend fun getArchivedPeriodsOnce(): List<String>
 
     @Query("SELECT * FROM summary_sku_recency ORDER BY latestDay DESC, latestTxId DESC, totalCarton DESC LIMIT :limit")
-    fun observeTopRecentSkus(limit: Int = 50): Flow<List<SkuRecencySummaryEntity>>
+    fun observeTopRecentSkus(limit: Int = 2000): Flow<List<SkuRecencySummaryEntity>>
 
     @Query("SELECT * FROM summary_sku_recency ORDER BY latestDay DESC, latestTxId DESC, totalCarton DESC LIMIT :limit")
-    suspend fun getTopRecentSkusOnce(limit: Int = 50): List<SkuRecencySummaryEntity>
+    suspend fun getTopRecentSkusOnce(limit: Int = 2000): List<SkuRecencySummaryEntity>
 
     @Query("SELECT * FROM summary_weekly_outlet WHERE outletKey = :outletKey ORDER BY periode DESC, week DESC")
     suspend fun getWeeklySummariesForOutletOnce(outletKey: String): List<WeeklyOutletSummaryEntity>

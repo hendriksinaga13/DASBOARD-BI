@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -22,22 +23,36 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Sort
+import androidx.compose.material.icons.filled.TableChart
+import androidx.compose.material.icons.filled.ViewAgenda
+import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.domain.DashboardUiState
@@ -45,26 +60,41 @@ import com.example.domain.FilterDimension
 import com.example.domain.FilterScope
 import com.example.domain.LocalFilterState
 import com.example.domain.M245Formatters
+import com.example.domain.ParetoClass
 import com.example.domain.ProductContributionRow
+import com.example.domain.ProductQuickFilter
+import com.example.domain.ProductReturnStatus
+import com.example.domain.ProductSortBy
+import com.example.domain.ProductTab
+import com.example.domain.ProductTrendStatus
+import com.example.domain.ProductViewMode
 import com.example.ui.components.AggregateBenchmarkCard
 import com.example.ui.components.BiKpiCard
-import com.example.ui.components.BiSectionCard
 import com.example.ui.components.EmptyDashboardState
 import com.example.ui.components.KpiAccent
 import com.example.ui.components.LazyLoadMoreFooter
+import com.example.ui.components.ProductGroupSummaryCard
+import com.example.ui.components.ProductSummaryCard
+import com.example.ui.components.ProductSyncedTableHeader
+import com.example.ui.components.ProductSyncedTableRow
 import com.example.ui.components.ScreenLocalFilterStrip
+import com.example.ui.components.ZeroSalesProductCard
 import com.example.ui.components.rememberAutoInfiniteScroll
 import com.example.ui.theme.LocalBiColors
-
-private enum class ProductSortCol {
-    PRODUCT, SUBBRAND, CARTON, OMSET, SHARE, AVG_5W, AVG_13W, AVG_LM, LINES
-}
 
 @Composable
 fun ProductScreen(
     uiState: DashboardUiState,
+    onProductTabChange: (ProductTab) -> Unit,
+    onViewModeChange: (ProductViewMode) -> Unit,
+    onSortByChange: (ProductSortBy) -> Unit,
+    onQuickFilterChange: (ProductQuickFilter) -> Unit,
+    onSearchQueryChange: (String) -> Unit,
+    onSkuClick: (ProductContributionRow) -> Unit,
+    onDivisionDrillDown: (String) -> Unit,
+    onSubbrandDrillDown: (String) -> Unit,
     onExportCsv: () -> Unit,
-    onOpenEntityDetail: (FilterDimension, String) -> Unit,
+    onOpenDataTab: () -> Unit,
     onOpenLocalDimension: (FilterDimension) -> Unit,
     onResetLocalFilter: () -> Unit,
     onRemoveLocalDimension: (FilterDimension) -> Unit = {},
@@ -76,6 +106,7 @@ fun ProductScreen(
 ) {
     val computed = uiState.computed
     val kpi = computed.productKpi
+    val portfolioKpi = computed.productPortfolioKpi
     val localFilter = uiState.localFilters[FilterScope.PRODUK] ?: LocalFilterState()
     val bi = LocalBiColors.current
 
@@ -89,46 +120,90 @@ fun ProductScreen(
         return
     }
 
-    var sortCol by remember { mutableStateOf(ProductSortCol.OMSET) }
-    var sortDesc by remember { mutableStateOf(true) }
+    val activeTab = uiState.productTab
+    val viewMode = uiState.productViewMode
+    val sortBy = uiState.productSortBy
+    val quickFilter = uiState.productQuickFilter
+    val searchQuery = uiState.productSearchQuery
+
     val horizScroll = rememberScrollState()
     val listState = rememberLazyListState()
+    var showSortMenu by remember { mutableStateOf(false) }
 
-    val sortedProducts = remember(computed.productTable, sortCol, sortDesc) {
-        val comparator = when (sortCol) {
-            ProductSortCol.PRODUCT -> compareBy<ProductContributionRow> { it.product }
-            ProductSortCol.SUBBRAND -> compareBy { it.subbrand }
-            ProductSortCol.CARTON -> compareBy { it.qtyCarton }
-            ProductSortCol.OMSET -> compareBy { it.omset }
-            ProductSortCol.SHARE -> compareBy { it.sharePct }
-            ProductSortCol.AVG_5W -> compareBy { it.avg5wOmset }
-            ProductSortCol.AVG_13W -> compareBy { it.avg13wOmset }
-            ProductSortCol.AVG_LM -> compareBy { it.avgLmOmset }
-            ProductSortCol.LINES -> compareBy { it.lineCount }
+    val filteredSkus = remember(computed.productTable, quickFilter, searchQuery, sortBy) {
+        val q = searchQuery.trim()
+        val afterQuick = when (quickFilter) {
+            ProductQuickFilter.ALL -> computed.productTable
+            ProductQuickFilter.PARETO_A -> computed.productTable.filter { it.paretoClass == ParetoClass.A }
+            ProductQuickFilter.NAIK -> computed.productTable.filter { it.trendStatus == ProductTrendStatus.NAIK }
+            ProductQuickFilter.TURUN -> computed.productTable.filter { it.trendStatus == ProductTrendStatus.TURUN }
+            ProductQuickFilter.RETUR_TINGGI -> computed.productTable.filter { it.returnStatus == ProductReturnStatus.KRITIS }
+            ProductQuickFilter.PROGRAM -> computed.productTable.filter { it.programTags.isNotEmpty() }
         }
-        if (sortDesc) computed.productTable.sortedWith(comparator.reversed())
-        else computed.productTable.sortedWith(comparator)
+        val afterSearch = if (q.isEmpty()) {
+            afterQuick
+        } else {
+            afterQuick.filter {
+                it.product.contains(q, ignoreCase = true) ||
+                    it.pcode.contains(q, ignoreCase = true) ||
+                    it.subbrand.contains(q, ignoreCase = true) ||
+                    it.divisi.contains(q, ignoreCase = true)
+            }
+        }
+        when (sortBy) {
+            ProductSortBy.OMSET_DESC -> afterSearch.sortedByDescending { it.omset }
+            ProductSortBy.CARTON_DESC -> afterSearch.sortedByDescending { it.qtyCarton }
+            ProductSortBy.PENETRATION_DESC -> afterSearch.sortedByDescending { it.penetrationPct }
+            ProductSortBy.DELTA_5W_DESC -> afterSearch.sortedByDescending { it.delta5wPct ?: Double.NEGATIVE_INFINITY }
+            ProductSortBy.DELTA_5W_ASC -> afterSearch.sortedBy { it.delta5wPct ?: Double.POSITIVE_INFINITY }
+            ProductSortBy.RETURN_DESC -> afterSearch.sortedByDescending { it.returnPct }
+            ProductSortBy.NAME_ASC -> afterSearch.sortedBy { it.product.lowercase() }
+        }
+    }
+
+    val filteredDivisions = remember(computed.productDivisionSummaries, searchQuery) {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) computed.productDivisionSummaries
+        else computed.productDivisionSummaries.filter { it.name.contains(q, ignoreCase = true) }
+    }
+
+    val filteredSubbrands = remember(computed.productSubbrandSummaries, searchQuery) {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) computed.productSubbrandSummaries
+        else computed.productSubbrandSummaries.filter { it.name.contains(q, ignoreCase = true) }
+    }
+
+    val filteredZeroSales = remember(computed.zeroSalesProducts, searchQuery) {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) computed.zeroSalesProducts
+        else computed.zeroSalesProducts.filter {
+            it.productName.contains(q, ignoreCase = true) ||
+                it.pcode.contains(q, ignoreCase = true) ||
+                it.divisi.contains(q, ignoreCase = true) ||
+                it.subbrand.contains(q, ignoreCase = true)
+        }
+    }
+
+    val currentTotalCount = when (activeTab) {
+        ProductTab.SKU -> filteredSkus.size
+        ProductTab.DIVISI -> filteredDivisions.size
+        ProductTab.SUBBRAND -> filteredSubbrands.size
+        ProductTab.BELUM_TERJUAL -> filteredZeroSales.size
     }
 
     val paging = rememberAutoInfiniteScroll(
         listState = listState,
-        totalCount = sortedProducts.size,
-        resetKey = Triple(sortedProducts.size, sortCol, sortDesc),
-        initialPageSize = 40,
-        pageSize = 40
+        totalCount = currentTotalCount,
+        resetKey = listOf(activeTab, viewMode, quickFilter, sortBy, searchQuery, currentTotalCount),
+        initialPageSize = 35,
+        pageSize = 35
     )
 
-    val visibleProducts = remember(sortedProducts, paging.visibleCount) {
-        sortedProducts.take(paging.visibleCount)
+    val visibleSkus = remember(filteredSkus, paging.visibleCount) {
+        filteredSkus.take(paging.visibleCount)
     }
-
-    fun toggleSort(col: ProductSortCol) {
-        if (sortCol == col) {
-            sortDesc = !sortDesc
-        } else {
-            sortCol = col
-            sortDesc = col != ProductSortCol.PRODUCT && col != ProductSortCol.SUBBRAND
-        }
+    val visibleZeroSales = remember(filteredZeroSales, paging.visibleCount) {
+        filteredZeroSales.take(paging.visibleCount)
     }
 
     LazyColumn(
@@ -153,19 +228,31 @@ fun ProductScreen(
         }
 
         item(key = "product_kpis") {
+            val returnAccent = when (portfolioKpi.returnStatus) {
+                ProductReturnStatus.KRITIS -> KpiAccent.NEGATIVE
+                ProductReturnStatus.WASPADA -> KpiAccent.WARNING
+                ProductReturnStatus.NORMAL -> KpiAccent.POSITIVE
+            }
+            val basisLabel = if (portfolioKpi.usesDmpBasis) "DMP" else "OA Aktif"
+            val basisCount = if (portfolioKpi.usesDmpBasis) portfolioKpi.dmpBaseCount else portfolioKpi.activeOaBaseCount
+
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     BiKpiCard(
                         label = "SKU Aktif",
-                        value = M245Formatters.fmtInt(computed.activeSkuCount),
-                        subtitle = "Produk bertransaksi",
+                        value = M245Formatters.fmtInt(portfolioKpi.activeSkuCount),
+                        subtitle = if (portfolioKpi.masterSkuCount > 0) {
+                            "Dari ${M245Formatters.fmtInt(portfolioKpi.masterSkuCount)} Master"
+                        } else {
+                            "Produk faktur aktif"
+                        },
                         accent = KpiAccent.PURPLE,
                         modifier = Modifier.weight(1f)
                     )
                     BiKpiCard(
-                        label = "Total Omset",
+                        label = "Omset Netto",
                         value = M245Formatters.compactRp(kpi.omset),
-                        subtitle = "Nilai bersih SKU",
+                        subtitle = "Pareto A: ${portfolioKpi.paretoACount} SKU (${M245Formatters.pct(portfolioKpi.paretoASharePct)})",
                         accent = KpiAccent.BRAND,
                         modifier = Modifier.weight(1f)
                     )
@@ -174,15 +261,31 @@ fun ProductScreen(
                     BiKpiCard(
                         label = "Qty Karton",
                         value = M245Formatters.fmtKtn(kpi.qtyCarton),
-                        subtitle = "Konversi kemasan CAR/n",
+                        subtitle = "${portfolioKpi.activeSubbrandCount} Subbrand · ${portfolioKpi.activeDivisionCount} Divisi",
                         accent = KpiAccent.POSITIVE,
                         modifier = Modifier.weight(1f)
                     )
                     BiKpiCard(
-                        label = "Subbrand Aktif",
-                        value = M245Formatters.fmtInt(computed.activeSubbrandCount),
-                        subtitle = "Lini subbrand terjual",
+                        label = "Penetrasi $basisLabel",
+                        value = M245Formatters.pct(portfolioKpi.avgPenetrationPct),
+                        subtitle = "Basis ${M245Formatters.fmtInt(basisCount)} toko",
                         accent = KpiAccent.INFO,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    BiKpiCard(
+                        label = "Rasio Retur",
+                        value = M245Formatters.pct(portfolioKpi.returnPct),
+                        subtitle = "${portfolioKpi.highReturnSkuCount} SKU kritis (≥5%)",
+                        accent = returnAccent,
+                        modifier = Modifier.weight(1f)
+                    )
+                    BiKpiCard(
+                        label = "Momentum 5W",
+                        value = "▲ ${portfolioKpi.risingSkuCount} · ▼ ${portfolioKpi.fallingSkuCount}",
+                        subtitle = "SKU naik vs turun (≥5%)",
+                        accent = if (portfolioKpi.risingSkuCount >= portfolioKpi.fallingSkuCount) KpiAccent.POSITIVE else KpiAccent.WARNING,
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -196,124 +299,478 @@ fun ProductScreen(
             )
         }
 
-        item(key = "product_table_header") {
-            BiSectionCard(
-                title = "Kontribusi Produk / SKU (${sortedProducts.size})",
-                subtitle = "Ketuk kolom untuk urutkan · Ketuk produk untuk rincian transaksi",
-                headerAction = {
-                    OutlinedButton(
-                        onClick = onExportCsv,
-                        modifier = Modifier.testTag("export_product_csv_button")
-                    ) {
-                        Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text("CSV")
-                    }
-                }
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(horizScroll)
-                        .background(bi.tableHeaderBg, RoundedCornerShape(8.dp))
-                        .padding(vertical = 8.dp, horizontal = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    SortableHeaderCell("PRODUK / PCODE", 195.dp, TextAlign.Start, sortCol == ProductSortCol.PRODUCT, sortDesc) {
-                        toggleSort(ProductSortCol.PRODUCT)
-                    }
-                    SortableHeaderCell("SUBBRAND", 115.dp, TextAlign.Start, sortCol == ProductSortCol.SUBBRAND, sortDesc) {
-                        toggleSort(ProductSortCol.SUBBRAND)
-                    }
-                    SortableHeaderCell("KARTON", 90.dp, TextAlign.End, sortCol == ProductSortCol.CARTON, sortDesc) {
-                        toggleSort(ProductSortCol.CARTON)
-                    }
-                    SortableHeaderCell("OMSET", 105.dp, TextAlign.End, sortCol == ProductSortCol.OMSET, sortDesc) {
-                        toggleSort(ProductSortCol.OMSET)
-                    }
-                    SortableHeaderCell("SHARE %", 80.dp, TextAlign.End, sortCol == ProductSortCol.SHARE, sortDesc) {
-                        toggleSort(ProductSortCol.SHARE)
-                    }
-                    SortableHeaderCell("5W/MGG", 92.dp, TextAlign.End, sortCol == ProductSortCol.AVG_5W, sortDesc) {
-                        toggleSort(ProductSortCol.AVG_5W)
-                    }
-                    SortableHeaderCell("13W/MGG", 92.dp, TextAlign.End, sortCol == ProductSortCol.AVG_13W, sortDesc) {
-                        toggleSort(ProductSortCol.AVG_13W)
-                    }
-                    SortableHeaderCell("LM/MGG", 92.dp, TextAlign.End, sortCol == ProductSortCol.AVG_LM, sortDesc) {
-                        toggleSort(ProductSortCol.AVG_LM)
-                    }
-                    SortableHeaderCell("BARIS", 70.dp, TextAlign.End, sortCol == ProductSortCol.LINES, sortDesc) {
-                        toggleSort(ProductSortCol.LINES)
-                    }
-                }
-            }
-        }
-
-        itemsIndexed(visibleProducts, key = { idx, p -> "${p.pcode}_${p.product}_$idx" }) { index, row ->
-            Surface(
-                color = if (index % 2 == 1) bi.tableAltRowBg else MaterialTheme.colorScheme.surface,
-                shape = RoundedCornerShape(8.dp),
-                border = BorderStroke(0.5.dp, bi.borderSubtle),
+        item(key = "product_level_tabs") {
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { onOpenEntityDetail(FilterDimension.PRODUK, row.product) }
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Row(
+                ProductLevelTabPill(
+                    label = "SKU",
+                    count = computed.productTable.size,
+                    selected = activeTab == ProductTab.SKU,
+                    onClick = { onProductTabChange(ProductTab.SKU) },
+                    modifier = Modifier.testTag("product_tab_sku")
+                )
+                ProductLevelTabPill(
+                    label = "Subbrand",
+                    count = computed.productSubbrandSummaries.size,
+                    selected = activeTab == ProductTab.SUBBRAND,
+                    onClick = { onProductTabChange(ProductTab.SUBBRAND) },
+                    modifier = Modifier.testTag("product_tab_subbrand")
+                )
+                ProductLevelTabPill(
+                    label = "Divisi",
+                    count = computed.productDivisionSummaries.size,
+                    selected = activeTab == ProductTab.DIVISI,
+                    onClick = { onProductTabChange(ProductTab.DIVISI) },
+                    modifier = Modifier.testTag("product_tab_divisi")
+                )
+                ProductLevelTabPill(
+                    label = "Belum Terjual",
+                    count = computed.zeroSalesProducts.size,
+                    selected = activeTab == ProductTab.BELUM_TERJUAL,
+                    onClick = { onProductTabChange(ProductTab.BELUM_TERJUAL) },
+                    modifier = Modifier.testTag("product_tab_belum_terjual")
+                )
+            }
+        }
+
+        item(key = "product_search_and_controls") {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = onSearchQueryChange,
+                    placeholder = {
+                        Text(
+                            when (activeTab) {
+                                ProductTab.SKU -> "Cari nama SKU, PCode, subbrand, divisi…"
+                                ProductTab.SUBBRAND -> "Cari nama subbrand…"
+                                ProductTab.DIVISI -> "Cari nama divisi…"
+                                ProductTab.BELUM_TERJUAL -> "Cari SKU belum terjual atau PCode…"
+                            }
+                        )
+                    },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    trailingIcon = if (searchQuery.isNotEmpty()) {
+                        {
+                            IconButton(onClick = { onSearchQueryChange("") }) {
+                                Icon(Icons.Default.Clear, contentDescription = "Hapus pencarian")
+                            }
+                        }
+                    } else null,
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(horizScroll)
-                        .padding(horizontal = 8.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(
+                        .testTag("product_search_input")
+                )
+
+                if (activeTab == ProductTab.SKU) {
+                    Row(
                         modifier = Modifier
-                            .width(195.dp)
-                            .padding(end = 6.dp)
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        ProductQuickFilter.entries.forEach { chip ->
+                            val count = when (chip) {
+                                ProductQuickFilter.ALL -> computed.productTable.size
+                                ProductQuickFilter.PARETO_A -> portfolioKpi.paretoACount
+                                ProductQuickFilter.NAIK -> portfolioKpi.risingSkuCount
+                                ProductQuickFilter.TURUN -> portfolioKpi.fallingSkuCount
+                                ProductQuickFilter.RETUR_TINGGI -> portfolioKpi.highReturnSkuCount
+                                ProductQuickFilter.PROGRAM -> portfolioKpi.programSkuCount
+                            }
+                            FilterChip(
+                                selected = quickFilter == chip,
+                                onClick = { onQuickFilterChange(chip) },
+                                label = { Text("${chip.label} ($count)", maxLines = 1) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                ),
+                                modifier = Modifier.testTag("product_quick_${chip.name.lowercase()}")
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(modifier = Modifier.weight(1f)) {
+                            OutlinedButton(
+                                onClick = { showSortMenu = true },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("product_sort_dropdown_button")
+                            ) {
+                                Icon(Icons.Default.Sort, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(sortBy.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            DropdownMenu(
+                                expanded = showSortMenu,
+                                onDismissRequest = { showSortMenu = false }
+                            ) {
+                                ProductSortBy.entries.forEach { option ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = option.label,
+                                                fontWeight = if (option == sortBy) FontWeight.Bold else FontWeight.Normal,
+                                                color = if (option == sortBy) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                            )
+                                        },
+                                        onClick = {
+                                            showSortMenu = false
+                                            onSortByChange(option)
+                                        }
+                                    )
+                                }
+                            }
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                onViewModeChange(
+                                    if (viewMode == ProductViewMode.CARD) ProductViewMode.TABLE else ProductViewMode.CARD
+                                )
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("product_view_mode_toggle")
+                        ) {
+                            Icon(
+                                imageVector = if (viewMode == ProductViewMode.CARD) Icons.Default.TableChart else Icons.Default.ViewAgenda,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(if (viewMode == ProductViewMode.CARD) "Tabel" else "Kartu")
+                        }
+
+                        OutlinedButton(
+                            onClick = onExportCsv,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("export_product_csv_button")
+                        ) {
+                            Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("CSV")
+                        }
+                    }
+                } else if (activeTab == ProductTab.BELUM_TERJUAL) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = row.product,
-                            style = MaterialTheme.typography.labelLarge,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = buildString {
-                                if (row.pcode.isNotBlank()) append("${row.pcode} · ")
-                                append(row.kemasan.ifBlank { row.divisi.ifBlank { "—" } })
-                            },
-                            style = MaterialTheme.typography.bodySmall,
+                            text = "${filteredZeroSales.size} SKU Master belum bertransaksi",
+                            style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            modifier = Modifier.weight(1f)
                         )
+                        if (filteredZeroSales.isNotEmpty()) {
+                            OutlinedButton(
+                                onClick = onExportCsv,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("export_zero_sales_csv_button")
+                            ) {
+                                Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("CSV")
+                            }
+                        }
                     }
-                    Text(
-                        text = row.subbrand.ifBlank { "—" },
-                        style = MaterialTheme.typography.bodySmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .width(115.dp)
-                            .padding(horizontal = 4.dp)
-                    )
-                    MonoTableCell(M245Formatters.fmtDec1(row.qtyCarton), 90.dp)
-                    MonoTableCell(M245Formatters.compactRp(row.omset, false), 105.dp, bold = true)
-                    MonoTableCell(M245Formatters.pct(row.sharePct), 80.dp)
-                    MonoTableCell(if (row.avg5wOmset > 0.0) M245Formatters.compactRp(row.avg5wOmset, false) else "—", 92.dp)
-                    MonoTableCell(if (row.avg13wOmset > 0.0) M245Formatters.compactRp(row.avg13wOmset, false) else "—", 92.dp)
-                    MonoTableCell(if (row.avgLmOmset > 0.0) M245Formatters.compactRp(row.avgLmOmset, false) else "—", 92.dp)
-                    MonoTableCell(M245Formatters.fmtInt(row.lineCount), 70.dp)
                 }
             }
         }
 
-        item(key = "product_load_more") {
-            LazyLoadMoreFooter(
-                loadedCount = visibleProducts.size,
-                totalCount = sortedProducts.size,
-                isLoadingMore = paging.isLoadingMore,
-                itemLabel = "SKU"
+        when (activeTab) {
+            ProductTab.SKU -> {
+                if (filteredSkus.isEmpty()) {
+                    item(key = "sku_empty") {
+                        ProductEmptyNotice(
+                            title = "Tidak ada SKU yang cocok",
+                            subtitle = "Ubah filter cepat atau kata kunci pencarian untuk melihat daftar SKU lainnya."
+                        )
+                    }
+                } else if (viewMode == ProductViewMode.CARD) {
+                    itemsIndexed(
+                        items = visibleSkus,
+                        key = { idx, p -> "card_${p.pcode}_${p.product}_$idx" }
+                    ) { index, row ->
+                        ProductSummaryCard(
+                            row = row,
+                            rank = index + 1,
+                            onClick = { onSkuClick(row) }
+                        )
+                    }
+                } else {
+                    item(key = "sku_table_header") {
+                        ProductSyncedTableHeader(
+                            horizScroll = horizScroll,
+                            sortBy = sortBy,
+                            usesDmpBasis = portfolioKpi.usesDmpBasis,
+                            onSelectSort = onSortByChange
+                        )
+                    }
+                    itemsIndexed(
+                        items = visibleSkus,
+                        key = { idx, p -> "tbl_${p.pcode}_${p.product}_$idx" }
+                    ) { index, row ->
+                        ProductSyncedTableRow(
+                            row = row,
+                            index = index,
+                            horizScroll = horizScroll,
+                            onClick = { onSkuClick(row) }
+                        )
+                    }
+                }
+
+                if (filteredSkus.isNotEmpty()) {
+                    item(key = "sku_load_more") {
+                        LazyLoadMoreFooter(
+                            loadedCount = visibleSkus.size,
+                            totalCount = filteredSkus.size,
+                            isLoadingMore = paging.isLoadingMore,
+                            itemLabel = "SKU"
+                        )
+                    }
+                }
+            }
+
+            ProductTab.DIVISI -> {
+                if (filteredDivisions.isEmpty()) {
+                    item(key = "div_empty") {
+                        ProductEmptyNotice(
+                            title = "Belum ada ringkasan divisi",
+                            subtitle = "Tidak ditemukan divisi yang cocok dengan filter atau pencarian aktif."
+                        )
+                    }
+                } else {
+                    itemsIndexed(
+                        items = filteredDivisions,
+                        key = { idx, g -> "div_${g.name}_$idx" }
+                    ) { index, group ->
+                        ProductGroupSummaryCard(
+                            group = group,
+                            rank = index + 1,
+                            onClick = { onDivisionDrillDown(group.name) }
+                        )
+                    }
+                }
+            }
+
+            ProductTab.SUBBRAND -> {
+                if (filteredSubbrands.isEmpty()) {
+                    item(key = "sub_empty") {
+                        ProductEmptyNotice(
+                            title = "Belum ada ringkasan subbrand",
+                            subtitle = "Tidak ditemukan subbrand yang cocok dengan filter atau pencarian aktif."
+                        )
+                    }
+                } else {
+                    itemsIndexed(
+                        items = filteredSubbrands,
+                        key = { idx, g -> "sub_${g.name}_$idx" }
+                    ) { index, group ->
+                        ProductGroupSummaryCard(
+                            group = group,
+                            rank = index + 1,
+                            onClick = { onSubbrandDrillDown(group.name) }
+                        )
+                    }
+                }
+            }
+
+            ProductTab.BELUM_TERJUAL -> {
+                if (portfolioKpi.salesmanCoverageNote.isNotBlank()) {
+                    item(key = "zero_sales_coverage_banner") {
+                        Surface(
+                            color = bi.infoContainer,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(0.7.dp, bi.info.copy(alpha = 0.35f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Info,
+                                    contentDescription = null,
+                                    tint = bi.info,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = portfolioKpi.salesmanCoverageNote,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (uiState.productMasterList.isEmpty()) {
+                    item(key = "master_produk_missing") {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surface,
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(0.9.dp, bi.borderSubtle),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Inventory2,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(32.dp)
+                                )
+                                Text(
+                                    text = "Master Produk Belum Diimpor",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                                )
+                                Text(
+                                    text = "Impor file Master Produk di menu Data agar sistem dapat mendeteksi SKU yang belum terjual pada periode aktif.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Button(
+                                    onClick = onOpenDataTab,
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("open_data_import_master_produk")
+                                ) {
+                                    Text("Buka Menu Data")
+                                }
+                            }
+                        }
+                    }
+                } else if (filteredZeroSales.isEmpty()) {
+                    item(key = "zero_sales_all_sold") {
+                        ProductEmptyNotice(
+                            title = if (searchQuery.isBlank()) "Seluruh SKU Master Sudah Terjual" else "Tidak ada SKU yang cocok",
+                            subtitle = if (searchQuery.isBlank()) {
+                                "Semua produk pada cakupan Master Produk telah mencatatkan faktur penjualan."
+                            } else {
+                                "Coba kata kunci lain untuk mencari SKU belum terjual."
+                            }
+                        )
+                    }
+                } else {
+                    itemsIndexed(
+                        items = visibleZeroSales,
+                        key = { idx, item -> "zero_${item.pcode}_${item.productName}_$idx" }
+                    ) { _, item ->
+                        ZeroSalesProductCard(item = item)
+                    }
+                    item(key = "zero_load_more") {
+                        LazyLoadMoreFooter(
+                            loadedCount = visibleZeroSales.size,
+                            totalCount = filteredZeroSales.size,
+                            isLoadingMore = paging.isLoadingMore,
+                            itemLabel = "SKU belum terjual"
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProductLevelTabPill(
+    label: String,
+    count: Int,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val bi = LocalBiColors.current
+    Surface(
+        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (selected) MaterialTheme.colorScheme.primary else bi.borderSubtle
+        ),
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
+            )
+            Surface(
+                color = if (selected) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surfaceVariant,
+                shape = RoundedCornerShape(8.dp)
+            ) {
+                Text(
+                    text = M245Formatters.fmtInt(count),
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProductEmptyNotice(
+    title: String,
+    subtitle: String
+) {
+    val bi = LocalBiColors.current
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(0.8.dp, bi.borderSubtle),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(18.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
     }

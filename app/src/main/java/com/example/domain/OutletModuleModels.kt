@@ -18,6 +18,7 @@ enum class OutletSortBy(val label: String) {
 
 enum class OutletHealthStatus(val label: String) {
     TERCAPAI("Tercapai"),
+    TIME_GONE("Time Gone"),
     DI_BAWAH_TARGET("Di Bawah Target"),
     BELUM_BELI("Belum Beli")
 }
@@ -25,6 +26,7 @@ enum class OutletHealthStatus(val label: String) {
 enum class OutletHealthFilter(val label: String) {
     ALL("Semua Status"),
     TERCAPAI("Tercapai"),
+    TIME_GONE("Time Gone"),
     DI_BAWAH_TARGET("Di Bawah Target"),
     PRIORITAS("Prioritas")
 }
@@ -118,18 +120,37 @@ object OutletFollowUpShareFormatter {
                 val f = followUps[row.key]
                 val star = if (f?.isPriority == true) " [PRIORITAS]" else ""
                 val noTag = if (row.outletNo.isNotBlank()) "#${row.outletNo} " else ""
-                val statusTag = when {
-                    row.isNotYet -> "Belum Beli"
-                    row.gapOms >= 0 -> "Tercapai"
-                    else -> "Gap ${M245Formatters.compactRp(row.gapOms)}"
-                }
                 val lastTag = if (row.lastOrderDate.isNotBlank()) {
                     " · Last ${M245Formatters.fmtDateId(row.lastOrderDate)}"
                 } else {
                     ""
                 }
-                sb.appendLine("${idx + 1}. $noTag${row.name}$star")
-                sb.appendLine("   TGT ${M245Formatters.compactRp(row.tgtOms)} | $statusTag$lastTag")
+                val oaTag = if (row.oaFlag == 1) "OA" else "NON OA"
+                val gapTxt = M245Formatters.compactFieldAmount(row.gapOms, uppercaseSuffix = true, showPlus = true)
+                val w5Txt = M245Formatters.compactFieldAmount(row.avg5wOms, uppercaseSuffix = true)
+                val w13Txt = M245Formatters.compactFieldAmount(row.avg13wOms, uppercaseSuffix = true)
+                val lmTxt = M245Formatters.compactFieldAmount(row.avgLmOms, uppercaseSuffix = true)
+                val mtdTxt = M245Formatters.compactFieldAmount(row.capaiOms, uppercaseSuffix = true)
+                sb.appendLine("${idx + 1}. *$noTag${row.name}*$star" + (if (row.tipe.isNotBlank() && row.tipe != "—") " [${row.tipe}]" else "") + " [$oaTag] GAP: $gapTxt")
+                sb.appendLine("   AVG 5W: $w5Txt | 13W: $w13Txt | LM: $lmTxt | MTD: $mtdTxt$lastTag")
+                if (row.mission.hasAnyApplicable) {
+                    val m = row.mission
+                    val activePillars = buildList {
+                        if (m.focus.isApplicable) add("PRODUK FOKUS" to m.focus)
+                        if (m.npl.isApplicable) add("NPL" to m.npl)
+                        if (m.program.isApplicable) add("PROGRAM BERJALAN" to m.program)
+                        if (m.mustHave.isApplicable) add("MUST HAVE SKU" to m.mustHave)
+                    }
+                    activePillars.forEachIndexed { pIdx, (pTitle, pStatus) ->
+                        sb.appendLine("   ${pIdx + 1}. ${pStatus.formatLabeled(pTitle)}")
+                    }
+                    val insight = m.actionInsight.ifBlank {
+                        OutletMissionEngine.synthesizeInsight(m, row.gapOms).first
+                    }
+                    if (insight.isNotBlank()) {
+                        sb.appendLine("   💡 Insight: $insight")
+                    }
+                }
                 if (f != null) {
                     val fStatus = OutletFollowUpStatus.fromCode(f.status)
                     val noteLine = buildString {
@@ -173,14 +194,38 @@ object OutletFollowUpShareFormatter {
         }
         if (m != null) {
             sb.appendLine("────────────────────")
-            sb.appendLine("Status: ${m.healthStatus.label}")
+            val oaTag = if (m.oaFlag == 1) "OA" else "NON OA"
+            val gapTxt = M245Formatters.compactFieldAmount(m.gapOms, uppercaseSuffix = true, showPlus = true)
+            sb.appendLine("Status: $oaTag (${m.healthStatus.label}) · GAP: $gapTxt")
             sb.appendLine("Target Bln: ${M245Formatters.compactRp(m.tgtOms)} (${M245Formatters.fmtKtn(m.tgtCtn)})")
             if (m.elapsedHk in 1 until m.targetHk && m.pacingTgtOms > 0.0) {
-                sb.appendLine("Target MTD (HK ${m.elapsedHk}/${m.targetHk}): ${M245Formatters.compactRp(m.pacingTgtOms)}")
+                sb.appendLine("Target Time Gone (HK ${m.elapsedHk}/${m.targetHk}): ${M245Formatters.compactRp(m.pacingTgtOms)}")
             }
-            sb.appendLine("Realisasi Neto: ${M245Formatters.compactRp(m.capaiOms)} (${M245Formatters.fmtKtn(m.capaiCtn)})")
-            sb.appendLine("Gap Bln: ${if (m.gapOms >= 0) "+" else ""}${M245Formatters.compactRp(m.gapOms)}")
-            sb.appendLine("Acuan 50/30/20: 5W ${M245Formatters.compactRp(m.avg5wOms)} | 13W ${M245Formatters.compactRp(m.avg13wOms)} | LM ${M245Formatters.compactRp(m.avgLmOms)}")
+            sb.appendLine(
+                "AVG 5W: ${M245Formatters.compactFieldAmount(m.avg5wOms, true)} | " +
+                    "13W: ${M245Formatters.compactFieldAmount(m.avg13wOms, true)} | " +
+                    "LM: ${M245Formatters.compactFieldAmount(m.avgLmOms, true)} | " +
+                    "MTD: ${M245Formatters.compactFieldAmount(m.capaiOms, true)}"
+            )
+            if (m.mission.hasAnyApplicable) {
+                sb.appendLine("────────────────────")
+                sb.appendLine("Kartu Misi Toko (Tipe ${profile.tipe}):")
+                val activePillars = buildList {
+                    if (m.mission.focus.isApplicable) add("PRODUK FOKUS" to m.mission.focus)
+                    if (m.mission.npl.isApplicable) add("NPL" to m.mission.npl)
+                    if (m.mission.program.isApplicable) add("PROGRAM BERJALAN" to m.mission.program)
+                    if (m.mission.mustHave.isApplicable) add("MUST HAVE SKU" to m.mission.mustHave)
+                }
+                activePillars.forEachIndexed { pIdx, (pTitle, pStatus) ->
+                    sb.appendLine("${pIdx + 1}. ${pStatus.formatLabeled(pTitle)}")
+                }
+                val insight = m.mission.actionInsight.ifBlank {
+                    OutletMissionEngine.synthesizeInsight(m.mission, m.gapOms).first
+                }
+                if (insight.isNotBlank()) {
+                    sb.appendLine("💡 Insight: $insight")
+                }
+            }
         }
         if (profile.topSkus.isNotEmpty()) {
             sb.appendLine("────────────────────")

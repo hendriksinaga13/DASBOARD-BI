@@ -122,6 +122,50 @@ object ActivePageExportEngine {
         }
     }
 
+    fun resolveFilteredOutletRows(
+        uiState: DashboardUiState,
+        computed: DashboardComputedData
+    ): List<OutletMonitoringRow> {
+        val baseList = when (uiState.outletTab) {
+            OutletTab.AKTIF -> computed.outletRowsAktif
+            OutletTab.BELUM -> computed.outletRowsBelum
+            OutletTab.SEMUA -> computed.outletRowsSemua
+        }
+        val q = uiState.outletSearchQuery.trim()
+        val matched = baseList.filter { row ->
+            val matchHealth = when (uiState.outletHealthFilter) {
+                OutletHealthFilter.ALL -> true
+                OutletHealthFilter.TERCAPAI -> row.healthStatus == OutletHealthStatus.TERCAPAI
+                OutletHealthFilter.TIME_GONE -> row.healthStatus == OutletHealthStatus.TIME_GONE
+                OutletHealthFilter.DI_BAWAH_TARGET -> row.healthStatus == OutletHealthStatus.DI_BAWAH_TARGET
+                OutletHealthFilter.PRIORITAS -> uiState.outletFollowUps[row.key]?.isPriority == true
+            }
+            if (!matchHealth) return@filter false
+            if (!row.mission.matchesFilter(uiState.outletMissionFilter)) return@filter false
+            if (q.isEmpty()) return@filter true
+            row.name.contains(q, ignoreCase = true) ||
+                row.outletNo.contains(q, ignoreCase = true) ||
+                row.salesman.contains(q, ignoreCase = true) ||
+                row.rayon.contains(q, ignoreCase = true) ||
+                row.kabupaten.contains(q, ignoreCase = true) ||
+                row.tipe.contains(q, ignoreCase = true)
+        }
+        return when (uiState.outletSortBy) {
+            OutletSortBy.OMSET_DESC -> matched.sortedWith(
+                compareByDescending<OutletMonitoringRow> { it.capaiOms }.thenByDescending { it.tgtOms }
+            )
+            OutletSortBy.GAP_WORST -> matched.sortedWith(
+                compareBy<OutletMonitoringRow> { it.gapOms }.thenByDescending { it.tgtOms }
+            )
+            OutletSortBy.TARGET_DESC -> matched.sortedByDescending { it.tgtOms }
+            OutletSortBy.LAST_ORDER_OLDEST -> matched.sortedWith(
+                compareBy<OutletMonitoringRow> { it.lastOrderDate.ifBlank { "9999-99-99" } }
+                    .thenByDescending { it.tgtOms }
+            )
+            OutletSortBy.NAME_ASC -> matched.sortedBy { it.name.lowercase(Locale.ROOT) }
+        }
+    }
+
     fun renderToFile(
         outputDir: File,
         doc: ActivePageExportDocument,
@@ -379,48 +423,14 @@ object ActivePageExportEngine {
         filterSummary: String,
         generatedAt: String
     ): ActivePageExportDocument {
-        val baseList = when (uiState.outletTab) {
-            OutletTab.AKTIF -> computed.outletRowsAktif
-            OutletTab.BELUM -> computed.outletRowsBelum
-            OutletTab.SEMUA -> computed.outletRowsSemua
-        }
-        val q = uiState.outletSearchQuery.trim()
-        val matched = baseList.filter { row ->
-            val matchHealth = when (uiState.outletHealthFilter) {
-                OutletHealthFilter.ALL -> true
-                OutletHealthFilter.TERCAPAI -> row.healthStatus == OutletHealthStatus.TERCAPAI
-                OutletHealthFilter.DI_BAWAH_TARGET -> row.healthStatus == OutletHealthStatus.DI_BAWAH_TARGET
-                OutletHealthFilter.PRIORITAS -> uiState.outletFollowUps[row.key]?.isPriority == true
-            }
-            if (!matchHealth) return@filter false
-            if (q.isEmpty()) return@filter true
-            row.name.contains(q, ignoreCase = true) ||
-                row.outletNo.contains(q, ignoreCase = true) ||
-                row.salesman.contains(q, ignoreCase = true) ||
-                row.rayon.contains(q, ignoreCase = true) ||
-                row.kabupaten.contains(q, ignoreCase = true) ||
-                row.tipe.contains(q, ignoreCase = true)
-        }
-        val filtered = when (uiState.outletSortBy) {
-            OutletSortBy.OMSET_DESC -> matched.sortedWith(
-                compareByDescending<OutletMonitoringRow> { it.capaiOms }.thenByDescending { it.tgtOms }
-            )
-            OutletSortBy.GAP_WORST -> matched.sortedWith(
-                compareBy<OutletMonitoringRow> { it.gapOms }.thenByDescending { it.tgtOms }
-            )
-            OutletSortBy.TARGET_DESC -> matched.sortedByDescending { it.tgtOms }
-            OutletSortBy.LAST_ORDER_OLDEST -> matched.sortedWith(
-                compareBy<OutletMonitoringRow> { it.lastOrderDate.ifBlank { "9999-99-99" } }
-                    .thenByDescending { it.tgtOms }
-            )
-            OutletSortBy.NAME_ASC -> matched.sortedBy { it.name.lowercase(Locale.ROOT) }
-        }
+        val filtered = resolveFilteredOutletRows(uiState, computed)
 
         val totalCapai = filtered.sumOf { it.capaiOms }
         val totalTgt = filtered.sumOf { it.tgtOms }
         val totalGap = filtered.sumOf { it.gapOms }
         val totalCtn = filtered.sumOf { it.capaiCtn }
         val achieved = filtered.count { it.healthStatus == OutletHealthStatus.TERCAPAI }
+        val timeGone = filtered.count { it.healthStatus == OutletHealthStatus.TIME_GONE }
         val notYet = filtered.count { it.isNotYet }
 
         val kpis = listOf(
@@ -431,13 +441,15 @@ object ActivePageExportEngine {
             "Target Prorata HK" to M245Formatters.compactRp(filtered.sumOf { it.pacingTgtOms }),
             "Total Gap Bln" to M245Formatters.compactRp(totalGap),
             "Capai Karton" to "${M245Formatters.fmtDec1(totalCtn)} ktn",
-            "On Track / Belum" to "$achieved / $notYet"
+            "Tercapai / Time Gone / Belum" to "$achieved / $timeGone / $notYet"
         )
 
         val headers = listOf(
             "No Outlet", "Nama Outlet", "Salesman", "Rayon", "Tipe", "Status",
             "Avg 5W", "Avg 13W", "Avg LM", "Target Bln", "Target MTD", "Capai Neto",
-            "Gap Bln", "Capai %", "Capai Ktn", "Order Terakhir", "Follow-Up"
+            "Gap Bln", "Capai %", "Capai Ktn",
+            "Must Have (MHS)", "Produk Fokus", "NPL", "Program Berjalan",
+            "Order Terakhir", "Follow-Up"
         )
         val rows = filtered.map { o ->
             val fu = uiState.outletFollowUps[o.key]
@@ -457,6 +469,10 @@ object ActivePageExportEngine {
                 o.gapOms.roundToLong(),
                 o.achievementPct,
                 o.capaiCtn,
+                o.mission.mustHave.formatInlineValue(),
+                o.mission.focus.formatInlineValue(),
+                o.mission.npl.formatInlineValue(),
+                o.mission.program.formatInlineValue(),
                 o.lastOrderDate.ifBlank { "—" },
                 OutletFollowUpStatus.fromCode(fu?.status).label
             )
@@ -690,7 +706,7 @@ object ActivePageExportEngine {
         )
         val headers = listOf(
             "Tanggal", "Outlet", "Salesman", "Rayon", "Produk / SKU",
-            "Satuan", "Stok Fisik", "Avg/Mgg", "Saran Order", "Order Aktual", "Status"
+            "Satuan", "Stok Fisik", "Target Bln", "Capai MTD", "Saran Order", "Order Aktual", "Status"
         )
         val rows = mutableListOf<List<Any?>>()
         cards.forEach { card ->
@@ -699,7 +715,7 @@ object ActivePageExportEngine {
                 rows.add(
                     listOf(
                         card.visitDate, card.outletName, card.salesman.ifBlank { "—" },
-                        card.rayon.ifBlank { "—" }, "(Belum ada item SKU)", "—", 0.0, 0.0, 0.0, 0.0, "Kosong"
+                        card.rayon.ifBlank { "—" }, "(Belum ada item SKU)", "—", 0.0, 0.0, 0.0, 0.0, 0.0, "Kosong"
                     )
                 )
             } else {
@@ -719,7 +735,8 @@ object ActivePageExportEngine {
                             item.productName,
                             StockCardEngine.shortUnit(item.unit),
                             item.currentStock,
-                            item.avgWeeklyQty,
+                            item.targetMonthlyQty,
+                            item.mtdNetQty,
                             item.suggestedOrder,
                             item.actualOrder,
                             status
@@ -731,7 +748,7 @@ object ActivePageExportEngine {
         return ActivePageExportDocument(
             fileSlug = "kartu_stok",
             title = "Rekap Kartu Stok Outlet",
-            subtitle = "Stok fisik, rata-rata mingguan, saran order & realisasi order",
+            subtitle = "Stok fisik, target bulanan, realisasi MTD, saran order & realisasi order",
             sheetName = "Kartu Stok",
             filterSummary = filterSummary,
             generatedAtLabel = generatedAt,

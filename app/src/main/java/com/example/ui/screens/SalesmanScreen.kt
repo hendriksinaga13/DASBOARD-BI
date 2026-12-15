@@ -1,7 +1,6 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -12,7 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -22,57 +21,64 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowDownward
-import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.example.domain.DashboardUiState
 import com.example.domain.FilterDimension
 import com.example.domain.FilterScope
 import com.example.domain.LocalFilterState
 import com.example.domain.M245Formatters
+import com.example.domain.ProductReturnStatus
+import com.example.domain.SalesmanPaceStatus
 import com.example.domain.SalesmanPerformanceRow
+import com.example.domain.SalesmanQuickFilter
+import com.example.domain.SalesmanSortCol
+import com.example.domain.SalesmanTab
+import com.example.domain.SalesmanTeamSummaryRow
 import com.example.ui.components.AggregateBenchmarkCard
 import com.example.ui.components.BiKpiCard
-import com.example.ui.components.BiSectionCard
 import com.example.ui.components.EmptyDashboardState
 import com.example.ui.components.KpiAccent
 import com.example.ui.components.LazyLoadMoreFooter
+import com.example.ui.components.SalesmanStickyTableHeader
+import com.example.ui.components.SalesmanStickyTableRow
+import com.example.ui.components.SalesmanTeamSummaryCard
 import com.example.ui.components.ScreenLocalFilterStrip
 import com.example.ui.components.rememberAutoInfiniteScroll
-import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.LocalBiColors
-
-private enum class SalesmanSortCol {
-    NAME, OMSET, SHARE, AVG_5W, AVG_13W, AVG_LM, CARTON, OA, EC, INVOICE
-}
+import java.util.Locale
 
 @Composable
 fun SalesmanScreen(
     uiState: DashboardUiState,
+    onSalesmanTabChange: (SalesmanTab) -> Unit,
+    onQuickFilterChange: (SalesmanQuickFilter) -> Unit,
+    onToggleSort: (SalesmanSortCol) -> Unit,
+    onSearchQueryChange: (String) -> Unit,
+    onSalesmanClick: (SalesmanPerformanceRow) -> Unit,
+    onTeamDrillDown: (SalesmanTeamSummaryRow) -> Unit,
     onExportCsv: () -> Unit,
     onOpenSalesmanReport: (String?) -> Unit = {},
-    onOpenEntityDetail: (FilterDimension, String) -> Unit,
     onOpenLocalDimension: (FilterDimension) -> Unit,
     onResetLocalFilter: () -> Unit,
     onRemoveLocalDimension: (FilterDimension) -> Unit = {},
@@ -84,8 +90,8 @@ fun SalesmanScreen(
 ) {
     val computed = uiState.computed
     val kpi = computed.salesmanKpi
+    val portfolio = computed.salesmanPortfolioKpi
     val localFilter = uiState.localFilters[FilterScope.SALESMAN] ?: LocalFilterState()
-    val bi = LocalBiColors.current
 
     if (computed.totalRowCount == 0 && uiState.files.isEmpty()) {
         Box(modifier = modifier.padding(14.dp)) {
@@ -97,46 +103,76 @@ fun SalesmanScreen(
         return
     }
 
-    var sortCol by remember { mutableStateOf(SalesmanSortCol.OMSET) }
-    var sortDesc by remember { mutableStateOf(true) }
-    val horizScroll = rememberScrollState()
+    val activeTab = uiState.salesmanTab
+    val quickFilter = uiState.salesmanQuickFilter
+    val sortCol = uiState.salesmanSortCol
+    val sortDesc = uiState.salesmanSortDesc
+    val searchQuery = uiState.salesmanSearchQuery
 
-    val sortedRows = remember(computed.salesmanTable, sortCol, sortDesc) {
-        val comparator = when (sortCol) {
-            SalesmanSortCol.NAME -> compareBy<SalesmanPerformanceRow> { it.salesman }
-            SalesmanSortCol.OMSET -> compareBy { it.omset }
-            SalesmanSortCol.SHARE -> compareBy { it.sharePct }
-            SalesmanSortCol.AVG_5W -> compareBy { it.avg5wOmset }
-            SalesmanSortCol.AVG_13W -> compareBy { it.avg13wOmset }
-            SalesmanSortCol.AVG_LM -> compareBy { it.avgLmOmset }
-            SalesmanSortCol.CARTON -> compareBy { it.qtyCarton }
-            SalesmanSortCol.OA -> compareBy { it.oa }
-            SalesmanSortCol.EC -> compareBy { it.efektifCall }
-            SalesmanSortCol.INVOICE -> compareBy { it.invoices }
+    val horizScroll = rememberScrollState()
+    val listState = rememberLazyListState()
+
+    val filteredSalesmen = remember(computed.salesmanTable, quickFilter, searchQuery, sortCol, sortDesc) {
+        val q = searchQuery.trim()
+        val afterQuick = when (quickFilter) {
+            SalesmanQuickFilter.ALL -> computed.salesmanTable
+            SalesmanQuickFilter.ON_TRACK -> computed.salesmanTable.filter { it.paceStatus == SalesmanPaceStatus.ON_TRACK }
+            SalesmanQuickFilter.PERLU_KEJAR -> computed.salesmanTable.filter { it.paceStatus == SalesmanPaceStatus.PERLU_KEJAR }
+            SalesmanQuickFilter.KRITIS -> computed.salesmanTable.filter { it.paceStatus == SalesmanPaceStatus.KRITIS }
+            SalesmanQuickFilter.TREN_TURUN -> computed.salesmanTable.filter { (it.delta5wPct ?: 0.0) <= -5.0 }
+            SalesmanQuickFilter.RETUR_TINGGI -> computed.salesmanTable.filter { it.returnStatus == ProductReturnStatus.KRITIS }
+            SalesmanQuickFilter.TANPA_TARGET -> computed.salesmanTable.filter { !it.hasTarget }
         }
-        if (sortDesc) computed.salesmanTable.sortedWith(comparator.reversed())
-        else computed.salesmanTable.sortedWith(comparator)
+        val afterSearch = if (q.isEmpty()) {
+            afterQuick
+        } else {
+            afterQuick.filter {
+                it.salesman.contains(q, ignoreCase = true) ||
+                    it.salesTeam.contains(q, ignoreCase = true) ||
+                    it.coverageLabel.contains(q, ignoreCase = true) ||
+                    it.rayonLabel.contains(q, ignoreCase = true)
+            }
+        }
+        val comparator = when (sortCol) {
+            SalesmanSortCol.NAME -> compareBy<SalesmanPerformanceRow> { it.salesman.lowercase() }
+            SalesmanSortCol.OMSET -> compareBy { it.omset }
+            SalesmanSortCol.ACH_PCT -> compareBy { if (it.hasTarget) it.achPct else -1.0 }
+            SalesmanSortCol.GAP_PER_HK -> compareBy {
+                if (!it.hasTarget) Double.NEGATIVE_INFINITY
+                else if (portfolio.isSinglePeriodScope) it.gapPerRemainingHk
+                else -it.gapOmset
+            }
+            SalesmanSortCol.HHT_COV -> compareBy { it.hhtCoveragePct }
+            SalesmanSortCol.BELUM_BELI -> compareBy { it.notYetCount }
+            SalesmanSortCol.EC -> compareBy { it.efektifCall }
+            SalesmanSortCol.IPT -> compareBy { it.ipt }
+            SalesmanSortCol.VIR -> compareBy { it.vir }
+            SalesmanSortCol.DROP_SIZE -> compareBy { it.dropSizeRp }
+            SalesmanSortCol.DELTA_5W -> compareBy { it.delta5wPct ?: Double.NEGATIVE_INFINITY }
+            SalesmanSortCol.RETUR_PCT -> compareBy { it.returnPct }
+            SalesmanSortCol.CARTON -> compareBy { it.qtyCarton }
+            SalesmanSortCol.INVOICE -> compareBy { it.invoices }
+            SalesmanSortCol.SHARE -> compareBy { it.sharePct }
+        }
+        if (sortDesc) afterSearch.sortedWith(comparator.reversed())
+        else afterSearch.sortedWith(comparator)
     }
 
-    val listState = rememberLazyListState()
+    val filteredTeams = remember(computed.salesmanTeamSummaries, searchQuery) {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) computed.salesmanTeamSummaries
+        else computed.salesmanTeamSummaries.filter { it.groupName.contains(q, ignoreCase = true) }
+    }
+
     val paging = rememberAutoInfiniteScroll(
         listState = listState,
-        totalCount = sortedRows.size,
-        resetKey = Triple(sortedRows.size, sortCol, sortDesc),
-        initialPageSize = 35,
-        pageSize = 35
+        totalCount = filteredSalesmen.size,
+        resetKey = listOf(activeTab, quickFilter, sortCol, sortDesc, searchQuery, filteredSalesmen.size),
+        initialPageSize = 40,
+        pageSize = 40
     )
-    val visibleRows = remember(sortedRows, paging.visibleCount) {
-        sortedRows.take(paging.visibleCount)
-    }
-
-    fun toggleSort(col: SalesmanSortCol) {
-        if (sortCol == col) {
-            sortDesc = !sortDesc
-        } else {
-            sortCol = col
-            sortDesc = col != SalesmanSortCol.NAME
-        }
+    val visibleSalesmen = remember(filteredSalesmen, paging.visibleCount) {
+        filteredSalesmen.take(paging.visibleCount)
     }
 
     LazyColumn(
@@ -161,19 +197,34 @@ fun SalesmanScreen(
         }
 
         item(key = "salesman_kpis") {
+            val retAccent = when (portfolio.returnStatus) {
+                ProductReturnStatus.KRITIS -> KpiAccent.NEGATIVE
+                ProductReturnStatus.WASPADA -> KpiAccent.WARNING
+                ProductReturnStatus.NORMAL -> KpiAccent.POSITIVE
+            }
+            val needAttention = portfolio.warningPaceCount + portfolio.criticalPaceCount
+
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     BiKpiCard(
                         label = "Salesman Aktif",
-                        value = M245Formatters.fmtInt(computed.activeSalesmanCount),
-                        subtitle = "Memiliki transaksi aktif",
+                        value = M245Formatters.fmtInt(portfolio.activeSalesmanCount),
+                        subtitle = if (portfolio.hasAnyTarget) {
+                            "${portfolio.onTrackCount} On-Track · $needAttention Kejar/Kritis"
+                        } else {
+                            "Memiliki transaksi aktif"
+                        },
                         accent = KpiAccent.INFO,
                         modifier = Modifier.weight(1f)
                     )
                     BiKpiCard(
-                        label = "Total Omset",
+                        label = if (portfolio.hasAnyTarget) "Omset & Ach Tim" else "Total Omset",
                         value = M245Formatters.compactRp(kpi.omset),
-                        subtitle = "Kontribusi seluruh tim",
+                        subtitle = if (portfolio.hasAnyTarget) {
+                            "Ach ${M245Formatters.pct(portfolio.teamAchPct)} / ${M245Formatters.compactRp(portfolio.totalTargetOmset, false)}"
+                        } else {
+                            "Kontribusi seluruh tim"
+                        },
                         accent = KpiAccent.BRAND,
                         modifier = Modifier.weight(1f)
                     )
@@ -182,15 +233,35 @@ fun SalesmanScreen(
                     BiKpiCard(
                         label = "Qty Karton",
                         value = M245Formatters.fmtKtn(kpi.qtyCarton),
-                        subtitle = "Volume karton bersih",
+                        subtitle = "Drop ${M245Formatters.compactRp(portfolio.avgDropSizeRp, false)}/faktur",
                         accent = KpiAccent.PURPLE,
                         modifier = Modifier.weight(1f)
                     )
                     BiKpiCard(
-                        label = "Item / Trx (IPT)",
-                        value = M245Formatters.fmtDec1(kpi.avgIpt),
-                        subtitle = "EC rata-rata ${M245Formatters.fmtDec1(kpi.efektifCall)} toko/HK",
+                        label = "Coverage DMP (HHT)",
+                        value = if (portfolio.totalDmpCount > 0) M245Formatters.pct(portfolio.teamCoverageDmpPct) else "${portfolio.totalOaCount} OA",
+                        subtitle = if (portfolio.totalDmpCount > 0) {
+                            "${portfolio.totalOaCount}/${portfolio.totalDmpCount} · ${portfolio.totalNotYetCount} belum beli"
+                        } else {
+                            "Data Master DMP kosong"
+                        },
                         accent = KpiAccent.POSITIVE,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    BiKpiCard(
+                        label = "EC · IPT · VIR",
+                        value = "${M245Formatters.fmtDec1(portfolio.avgEc)} · ${M245Formatters.fmtDec1(portfolio.avgIpt)}",
+                        subtitle = "VIR ${String.format(Locale.US, "%.2fx", portfolio.avgVir)} · HK ${portfolio.elapsedHk}/${portfolio.workingDaysHk}",
+                        accent = KpiAccent.INFO,
+                        modifier = Modifier.weight(1f)
+                    )
+                    BiKpiCard(
+                        label = "Rasio Retur Tim",
+                        value = M245Formatters.pct(portfolio.returnPct),
+                        subtitle = "${portfolio.highReturnSalesmanCount} salesman kritis (≥5%)",
+                        accent = retAccent,
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -204,177 +275,272 @@ fun SalesmanScreen(
             )
         }
 
-        item(key = "salesman_header_card") {
-            BiSectionCard(
-                title = "Tabel Performa Salesman (${sortedRows.size})",
-                subtitle = "Ketuk judul kolom untuk mengurutkan · Ketuk baris untuk detail",
-                headerAction = {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Button(
-                            onClick = { onOpenSalesmanReport(null) },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                            modifier = Modifier.testTag("open_salesman_report_button")
-                        ) {
-                            Icon(Icons.Default.Description, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Laporan")
-                        }
-                        OutlinedButton(
-                            onClick = onExportCsv,
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                            modifier = Modifier.testTag("export_salesman_csv_button")
-                        ) {
-                            Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("CSV")
-                        }
-                    }
-                }
+        item(key = "salesman_tabs_and_actions") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
+                SalesmanSubTabPill(
+                    label = "Salesman",
+                    count = computed.salesmanTable.size,
+                    selected = activeTab == SalesmanTab.SALESMAN,
+                    onClick = { onSalesmanTabChange(SalesmanTab.SALESMAN) },
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(horizScroll)
-                        .background(bi.tableHeaderBg, RoundedCornerShape(8.dp))
-                        .padding(vertical = 8.dp, horizontal = 8.dp),
+                        .weight(1f)
+                        .testTag("salesman_tab_list")
+                )
+                SalesmanSubTabPill(
+                    label = "Tim / Divisi",
+                    count = computed.salesmanTeamSummaries.size,
+                    selected = activeTab == SalesmanTab.TIM_DIVISI,
+                    onClick = { onSalesmanTabChange(SalesmanTab.TIM_DIVISI) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("salesman_tab_team")
+                )
+            }
+        }
+
+        item(key = "salesman_search_and_exports") {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    SortableHeaderCell("SALESMAN", 165.dp, TextAlign.Start, sortCol == SalesmanSortCol.NAME, sortDesc) {
-                        toggleSort(SalesmanSortCol.NAME)
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = onSearchQueryChange,
+                        placeholder = {
+                            Text(
+                                if (activeTab == SalesmanTab.SALESMAN) "Cari nama salesman, tim, rayon…"
+                                else "Cari nama tim atau divisi…"
+                            )
+                        },
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                        trailingIcon = if (searchQuery.isNotEmpty()) {
+                            {
+                                IconButton(onClick = { onSearchQueryChange("") }) {
+                                    Icon(Icons.Default.Clear, contentDescription = "Hapus pencarian")
+                                }
+                            }
+                        } else null,
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("salesman_search_input")
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Button(
+                        onClick = { onOpenSalesmanReport(null) },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .weight(1.2f)
+                            .heightIn(min = 48.dp)
+                            .testTag("open_salesman_report_button")
+                    ) {
+                        Icon(Icons.Default.Description, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Laporan Tim (PDF/PNG/WA)", maxLines = 1)
                     }
-                    SortableHeaderCell("OMSET", 104.dp, TextAlign.End, sortCol == SalesmanSortCol.OMSET, sortDesc) {
-                        toggleSort(SalesmanSortCol.OMSET)
+                    OutlinedButton(
+                        onClick = onExportCsv,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("export_salesman_csv_button")
+                    ) {
+                        Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("CSV")
                     }
-                    SortableHeaderCell("SHARE %", 78.dp, TextAlign.End, sortCol == SalesmanSortCol.SHARE, sortDesc) {
-                        toggleSort(SalesmanSortCol.SHARE)
+                }
+
+                if (activeTab == SalesmanTab.SALESMAN) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        SalesmanQuickFilter.entries.forEach { chip ->
+                            val count = when (chip) {
+                                SalesmanQuickFilter.ALL -> computed.salesmanTable.size
+                                SalesmanQuickFilter.ON_TRACK -> portfolio.onTrackCount
+                                SalesmanQuickFilter.PERLU_KEJAR -> portfolio.warningPaceCount
+                                SalesmanQuickFilter.KRITIS -> portfolio.criticalPaceCount
+                                SalesmanQuickFilter.TREN_TURUN -> portfolio.fallingTrendCount
+                                SalesmanQuickFilter.RETUR_TINGGI -> portfolio.highReturnSalesmanCount
+                                SalesmanQuickFilter.TANPA_TARGET -> portfolio.noTargetCount
+                            }
+                            FilterChip(
+                                selected = quickFilter == chip,
+                                onClick = { onQuickFilterChange(chip) },
+                                label = { Text("${chip.label} ($count)", maxLines = 1) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                ),
+                                modifier = Modifier.testTag("salesman_quick_${chip.name.lowercase()}")
+                            )
+                        }
                     }
-                    SortableHeaderCell("5W/MGG", 92.dp, TextAlign.End, sortCol == SalesmanSortCol.AVG_5W, sortDesc) {
-                        toggleSort(SalesmanSortCol.AVG_5W)
-                    }
-                    SortableHeaderCell("13W/MGG", 92.dp, TextAlign.End, sortCol == SalesmanSortCol.AVG_13W, sortDesc) {
-                        toggleSort(SalesmanSortCol.AVG_13W)
-                    }
-                    SortableHeaderCell("LM/MGG", 92.dp, TextAlign.End, sortCol == SalesmanSortCol.AVG_LM, sortDesc) {
-                        toggleSort(SalesmanSortCol.AVG_LM)
-                    }
-                    SortableHeaderCell("KARTON", 88.dp, TextAlign.End, sortCol == SalesmanSortCol.CARTON, sortDesc) {
-                        toggleSort(SalesmanSortCol.CARTON)
-                    }
-                    SortableHeaderCell("OA", 64.dp, TextAlign.End, sortCol == SalesmanSortCol.OA, sortDesc) {
-                        toggleSort(SalesmanSortCol.OA)
-                    }
-                    SortableHeaderCell("EC", 68.dp, TextAlign.End, sortCol == SalesmanSortCol.EC, sortDesc) {
-                        toggleSort(SalesmanSortCol.EC)
-                    }
-                    SortableHeaderCell("FAKTUR", 76.dp, TextAlign.End, sortCol == SalesmanSortCol.INVOICE, sortDesc) {
-                        toggleSort(SalesmanSortCol.INVOICE)
-                    }
+
+                    Text(
+                        text = "Kolom Nama terkunci di kiri · Geser metrik ke samping · Ketuk baris untuk Rapor Detail & Coaching",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         }
 
-        itemsIndexed(visibleRows, key = { _, item -> item.salesman }) { index, row ->
-            Surface(
-                color = if (index % 2 == 1) bi.tableAltRowBg else MaterialTheme.colorScheme.surface,
-                shape = RoundedCornerShape(8.dp),
-                border = BorderStroke(0.5.dp, bi.borderSubtle),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onOpenEntityDetail(FilterDimension.SALESMAN, row.salesman) }
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(horizScroll)
-                        .padding(horizontal = 8.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.width(165.dp)) {
-                        Text(
-                            text = "${index + 1}. ${row.salesman}",
-                            style = MaterialTheme.typography.labelLarge,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "${M245Formatters.fmtInt(row.lineCount)} baris",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    MonoTableCell(M245Formatters.compactRp(row.omset, false), 104.dp, bold = true)
-                    MonoTableCell(M245Formatters.pct(row.sharePct), 78.dp)
-                    MonoTableCell(if (row.avg5wOmset > 0.0) M245Formatters.compactRp(row.avg5wOmset, false) else "—", 92.dp)
-                    MonoTableCell(if (row.avg13wOmset > 0.0) M245Formatters.compactRp(row.avg13wOmset, false) else "—", 92.dp)
-                    MonoTableCell(if (row.avgLmOmset > 0.0) M245Formatters.compactRp(row.avgLmOmset, false) else "—", 92.dp)
-                    MonoTableCell(M245Formatters.fmtDec1(row.qtyCarton), 88.dp)
-                    MonoTableCell(M245Formatters.fmtInt(row.oa), 64.dp)
-                    MonoTableCell(M245Formatters.fmtDec1(row.efektifCall), 68.dp)
-                    MonoTableCell(M245Formatters.fmtInt(row.invoices), 76.dp)
+        if (activeTab == SalesmanTab.SALESMAN) {
+            if (filteredSalesmen.isEmpty()) {
+                item(key = "salesman_empty") {
+                    SalesmanEmptyNotice(
+                        title = "Tidak ada salesman yang cocok",
+                        subtitle = "Ubah filter cepat atau kata kunci pencarian untuk melihat salesman lainnya."
+                    )
+                }
+            } else {
+                item(key = "salesman_sticky_table_header") {
+                    SalesmanStickyTableHeader(
+                        horizScroll = horizScroll,
+                        sortCol = sortCol,
+                        sortDesc = sortDesc,
+                        isSinglePeriodScope = portfolio.isSinglePeriodScope,
+                        onToggleSort = onToggleSort
+                    )
+                }
+
+                itemsIndexed(
+                    items = visibleSalesmen,
+                    key = { _, item -> item.salesman }
+                ) { index, row ->
+                    SalesmanStickyTableRow(
+                        row = row,
+                        index = index,
+                        horizScroll = horizScroll,
+                        isSinglePeriodScope = portfolio.isSinglePeriodScope,
+                        onClick = { onSalesmanClick(row) }
+                    )
+                }
+
+                item(key = "salesman_load_more") {
+                    LazyLoadMoreFooter(
+                        loadedCount = visibleSalesmen.size,
+                        totalCount = filteredSalesmen.size,
+                        isLoadingMore = paging.isLoadingMore,
+                        itemLabel = "salesman"
+                    )
                 }
             }
-        }
-
-        item(key = "salesman_load_more") {
-            LazyLoadMoreFooter(
-                loadedCount = visibleRows.size,
-                totalCount = sortedRows.size,
-                isLoadingMore = paging.isLoadingMore,
-                itemLabel = "salesman"
-            )
+        } else {
+            if (filteredTeams.isEmpty()) {
+                item(key = "team_empty") {
+                    SalesmanEmptyNotice(
+                        title = "Belum ada ringkasan Tim / Divisi",
+                        subtitle = "Tidak ditemukan tim atau divisi yang cocok dengan filter aktif."
+                    )
+                }
+            } else {
+                itemsIndexed(
+                    items = filteredTeams,
+                    key = { idx, g -> "team_${g.groupName}_$idx" }
+                ) { index, group ->
+                    SalesmanTeamSummaryCard(
+                        group = group,
+                        rank = index + 1,
+                        onClick = { onTeamDrillDown(group) }
+                    )
+                }
+            }
         }
     }
 }
 
 @Composable
-internal fun SortableHeaderCell(
+private fun SalesmanSubTabPill(
     label: String,
-    width: Dp,
-    align: TextAlign,
-    active: Boolean,
-    desc: Boolean,
-    onClick: () -> Unit
+    count: Int,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    Row(
-        modifier = Modifier
-            .width(width)
+    val bi = LocalBiColors.current
+    Surface(
+        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (selected) MaterialTheme.colorScheme.primary else bi.borderSubtle
+        ),
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 4.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = if (align == TextAlign.Start) Arrangement.Start else Arrangement.End
     ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        if (active) {
-            Spacer(modifier = Modifier.width(2.dp))
-            Icon(
-                imageVector = if (desc) Icons.Default.ArrowDownward else Icons.Default.ArrowUpward,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(12.dp)
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
             )
+            Spacer(modifier = Modifier.width(6.dp))
+            Surface(
+                color = if (selected) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surfaceVariant,
+                shape = RoundedCornerShape(8.dp)
+            ) {
+                Text(
+                    text = M245Formatters.fmtInt(count),
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                )
+            }
         }
     }
 }
 
 @Composable
-internal fun MonoTableCell(
-    text: String,
-    width: Dp,
-    bold: Boolean = false
-) {
-    Text(
-        text = text,
-        fontFamily = JetBrainsMono,
-        fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal,
-        fontSize = 12.sp,
-        textAlign = TextAlign.End,
-        maxLines = 1,
-        modifier = Modifier
-            .width(width)
-            .padding(horizontal = 4.dp)
-    )
+private fun SalesmanEmptyNotice(title: String, subtitle: String) {
+    val bi = LocalBiColors.current
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(0.8.dp, bi.borderSubtle),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(18.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
 }

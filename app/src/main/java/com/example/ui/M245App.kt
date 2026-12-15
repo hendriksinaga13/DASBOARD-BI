@@ -97,8 +97,10 @@ import com.example.ui.components.M245TableScreenSkeleton
 import com.example.ui.components.MonthPickerDialog
 import com.example.ui.components.OutletProfileSheet
 import com.example.ui.components.RayonAuditSheet
+import com.example.ui.components.SalesmanProfileDetailSheet
 import com.example.ui.components.SalesmanReportSheet
 import com.example.ui.components.ShareReportSheet
+import com.example.ui.components.SkuProfileDetailSheet
 import com.example.ui.components.StockCardFormSheet
 import com.example.ui.screens.CompetitorSurveyScreen
 import com.example.ui.screens.DailyActivityScreen
@@ -227,8 +229,27 @@ fun M245App(
                 viewModel.setOutletTab(OutletTab.BELUM)
                 viewModel.selectTab(AppTab.OUTLET)
             }
-            is InsightTarget.SalesmanDetail -> viewModel.openEntityDetail(FilterDimension.SALESMAN, t.salesman)
-            is InsightTarget.ProductDetail -> viewModel.openEntityDetail(FilterDimension.PRODUK, t.product)
+            is InsightTarget.SalesmanDetail -> {
+                val matchedSm = uiState.computed.salesmanTable.firstOrNull {
+                    it.salesman.equals(t.salesman, ignoreCase = true)
+                }
+                if (matchedSm != null) {
+                    viewModel.openSalesmanProfile(matchedSm)
+                } else {
+                    viewModel.openEntityDetail(FilterDimension.SALESMAN, t.salesman)
+                }
+            }
+            is InsightTarget.ProductDetail -> {
+                val matchedSku = uiState.computed.productTable.firstOrNull {
+                    it.product.equals(t.product, ignoreCase = true) ||
+                        it.pcode.equals(t.product, ignoreCase = true)
+                }
+                if (matchedSku != null) {
+                    viewModel.openSkuProfile(matchedSku)
+                } else {
+                    viewModel.openEntityDetail(FilterDimension.PRODUK, t.product)
+                }
+            }
             InsightTarget.CompetitorSurveyTab -> viewModel.selectTab(AppTab.SURVEY)
             InsightTarget.ExecutiveTargetSettings -> {
                 settingsViewModel.openModule(SettingModule.TARGET)
@@ -499,8 +520,10 @@ fun M245App(
                                 onViewModeChange = viewModel::setOutletViewMode,
                                 onSortByChange = viewModel::setOutletSortBy,
                                 onHealthFilterChange = viewModel::setOutletHealthFilter,
+                                onMissionFilterChange = viewModel::setOutletMissionFilter,
                                 onSearchQueryChange = viewModel::setOutletSearchQuery,
                                 onTogglePriority = viewModel::toggleOutletPriority,
+                                onShareMissionImages = viewModel::shareOutletMissionImages,
                                 onShareFollowUpWhatsApp = viewModel::shareOutletFollowUpWhatsApp,
                                 onExportCsv = viewModel::exportOutletMonitoringCsv,
                                 onOutletClick = viewModel::openOutletDetail,
@@ -519,9 +542,14 @@ fun M245App(
                         } else {
                             SalesmanScreen(
                                 uiState = uiState,
+                                onSalesmanTabChange = viewModel::setSalesmanTab,
+                                onQuickFilterChange = viewModel::setSalesmanQuickFilter,
+                                onToggleSort = viewModel::toggleSalesmanSort,
+                                onSearchQueryChange = viewModel::setSalesmanSearchQuery,
+                                onSalesmanClick = viewModel::openSalesmanProfile,
+                                onTeamDrillDown = viewModel::drillDownSalesmanTeamOrDivision,
                                 onExportCsv = viewModel::exportSalesmanCsv,
                                 onOpenSalesmanReport = viewModel::openSalesmanReport,
-                                onOpenEntityDetail = viewModel::openEntityDetail,
                                 onOpenLocalDimension = { dim -> viewModel.openDimensionFilter(dim, FilterScope.SALESMAN) },
                                 onResetLocalFilter = { viewModel.resetLocalFilter(FilterScope.SALESMAN) },
                                 onRemoveLocalDimension = { dim -> viewModel.removeLocalDimension(FilterScope.SALESMAN, dim) },
@@ -537,8 +565,16 @@ fun M245App(
                         } else {
                             ProductScreen(
                                 uiState = uiState,
+                                onProductTabChange = viewModel::setProductTab,
+                                onViewModeChange = viewModel::setProductViewMode,
+                                onSortByChange = viewModel::setProductSortBy,
+                                onQuickFilterChange = viewModel::setProductQuickFilter,
+                                onSearchQueryChange = viewModel::setProductSearchQuery,
+                                onSkuClick = viewModel::openSkuProfile,
+                                onDivisionDrillDown = viewModel::drillDownProductDivision,
+                                onSubbrandDrillDown = viewModel::drillDownProductSubbrand,
                                 onExportCsv = viewModel::exportProductCsv,
-                                onOpenEntityDetail = viewModel::openEntityDetail,
+                                onOpenDataTab = { viewModel.selectTab(AppTab.DATA) },
                                 onOpenLocalDimension = { dim -> viewModel.openDimensionFilter(dim, FilterScope.PRODUK) },
                                 onResetLocalFilter = { viewModel.resetLocalFilter(FilterScope.PRODUK) },
                                 onRemoveLocalDimension = { dim -> viewModel.removeLocalDimension(FilterScope.PRODUK, dim) },
@@ -922,8 +958,11 @@ fun M245App(
             prefill = uiState.stockCardPrefill,
             outletOptions = uiState.computed.outletRowsSemua,
             productMaster = uiState.productMasterList,
+            skuRecencyCatalog = uiState.skuRecencyCatalog,
             fallbackProductNames = fallbackProductNames,
+            onResolveSalesmanCoverage = viewModel::resolveSalesmanDivisionCoverage,
             onComputeSuggestedItems = viewModel::computeSuggestedStockItems,
+            onEnrichManualSku = viewModel::enrichManualStockItem,
             onCreateCameraTarget = viewModel::createStockCardCameraTarget,
             onFinalizeCameraPhoto = viewModel::finalizeStockCardCameraPhoto,
             onImportGalleryPhotos = viewModel::importStockCardGalleryPhotos,
@@ -997,6 +1036,42 @@ fun M245App(
                 )
             },
             onDismiss = viewModel::closeOutletProfile
+        )
+    }
+
+    uiState.selectedSkuProfile?.let { detail ->
+        SkuProfileDetailSheet(
+            detail = detail,
+            onDismiss = viewModel::closeSkuProfile,
+            onShareWhatsApp = { viewModel.shareSkuTargetWhatsApp(detail) },
+            onFilterProduct = {
+                viewModel.closeSkuProfile()
+                viewModel.applyEntityDetailAsFilter(FilterDimension.PRODUK, detail.row.product)
+            },
+            onOpenOutlet = { outletKey ->
+                viewModel.closeSkuProfile()
+                viewModel.openOutletDetail(outletKey)
+            }
+        )
+    }
+
+    uiState.selectedSalesmanProfile?.let { detail ->
+        SalesmanProfileDetailSheet(
+            detail = detail,
+            onDismiss = viewModel::closeSalesmanProfile,
+            onShareBriefing = { mode -> viewModel.shareSalesmanBriefingWhatsApp(detail, mode) },
+            onOpenFormalReport = {
+                viewModel.closeSalesmanProfile()
+                viewModel.openSalesmanReport(detail.salesman)
+            },
+            onFilterSalesman = {
+                viewModel.closeSalesmanProfile()
+                viewModel.applyEntityDetailAsFilter(FilterDimension.SALESMAN, detail.salesman)
+            },
+            onOpenOutlet = { outletKey ->
+                viewModel.closeSalesmanProfile()
+                viewModel.openOutletDetail(outletKey)
+            }
         )
     }
 

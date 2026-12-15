@@ -2,6 +2,8 @@ package com.example.data.repository
 
 import com.example.data.local.CompetitorSurveyEntity
 import com.example.data.local.M245Dao
+import com.example.data.local.M245Database
+import com.example.data.local.M245RollupEngine
 import com.example.data.local.OutletMasterEntity
 import com.example.data.local.RayonAliasEntity
 import com.example.data.local.TransactionEntity
@@ -71,10 +73,15 @@ object M245SharedDatasetCache {
     private val _snapshot = MutableStateFlow(SharedDatasetSnapshot())
     val snapshot: StateFlow<SharedDatasetSnapshot> = _snapshot.asStateFlow()
 
-    fun ensureStarted(dao: M245Dao) {
+    fun ensureStarted(dao: M245Dao, database: M245Database? = null) {
         if (!started.compareAndSet(false, true)) return
 
         scope.launch {
+            if (database != null) {
+                runCatching {
+                    M245RollupEngine.normalizeLegacyFiscalPeriodsIfNeeded(database, dao)
+                }
+            }
             combine(
                 dao.observeTransactionsSignature().distinctUntilChanged(),
                 dao.observeMasterOutletsSignature().distinctUntilChanged(),

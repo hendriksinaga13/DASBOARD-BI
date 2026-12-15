@@ -10,6 +10,7 @@ import com.example.data.local.OutletMasterEntity
 import com.example.data.local.ProductMasterEntity
 import com.example.data.local.RayonAliasEntity
 import com.example.data.local.SalesmanReportLogEntity
+import com.example.data.local.SkuRecencySummaryEntity
 import com.example.data.local.StockCardEntity
 import com.example.data.local.TransactionEntity
 import com.example.data.local.UploadedFileEntity
@@ -316,7 +317,30 @@ data class SalesmanPerformanceRow(
     val avg13wOmset: Double = 0.0,
     val avgLmOmset: Double = 0.0,
     val delta5wPct: Double? = null,
-    val deltaLmPct: Double? = null
+    val deltaLmPct: Double? = null,
+    val salesTeam: String = "",
+    val coverageLabel: String = "—",
+    val rayonLabel: String = "—",
+    val grossOmset: Double = 0.0,
+    val returnAmount: Double = 0.0,
+    val returnPct: Double = 0.0,
+    val returnStatus: ProductReturnStatus = ProductReturnStatus.NORMAL,
+    val dmpCount: Int = 0,
+    val notYetCount: Int = 0,
+    val hhtCoveragePct: Double = 0.0,
+    val ipt: Double = 0.0,
+    val vir: Double = 0.0,
+    val dropSizeRp: Double = 0.0,
+    val dropSizeCarton: Double = 0.0,
+    val hkActiveDays: Int = 0,
+    val targetOmset: Double = 0.0,
+    val hasTarget: Boolean = false,
+    val achPct: Double = 0.0,
+    val gapOmset: Double = 0.0,
+    val gapPerRemainingHk: Double = 0.0,
+    val projectedEomOmset: Double = 0.0,
+    val estimatedIncentiveRp: Double = 0.0,
+    val paceStatus: SalesmanPaceStatus = SalesmanPaceStatus.STABIL
 )
 
 data class OutletMonitoringRow(
@@ -348,8 +372,13 @@ data class OutletMonitoringRow(
     val pacingTgtOms: Double = tgtOms,
     val pacingGapOms: Double = capaiOms - tgtOms,
     val elapsedHk: Int = 0,
-    val targetHk: Int = 25
+    val targetHk: Int = 25,
+    val daysSinceLastOrder: Int? = null,
+    val mission: OutletMissionSummary = OutletMissionSummary.EMPTY
 ) {
+    val oaFlag: Int
+        get() = if (!isNotYet && (invoiceCount > 0 || capaiOms > 0.0)) 1 else 0
+
     val achievementPct: Double
         get() = when {
             tgtOms > 0.0 -> (capaiOms / tgtOms) * 100.0
@@ -367,9 +396,10 @@ data class OutletMonitoringRow(
     val healthStatus: OutletHealthStatus
         get() = when {
             isNotYet -> OutletHealthStatus.BELUM_BELI
-            pacingTgtOms > 0.0 && capaiOms < pacingTgtOms -> OutletHealthStatus.DI_BAWAH_TARGET
-            pacingTgtOms <= 0.0 && tgtOms > 0.0 && capaiOms < tgtOms -> OutletHealthStatus.DI_BAWAH_TARGET
-            else -> OutletHealthStatus.TERCAPAI
+            tgtOms <= 0.0 -> OutletHealthStatus.TERCAPAI
+            capaiOms >= tgtOms -> OutletHealthStatus.TERCAPAI
+            pacingTgtOms > 0.0 && pacingTgtOms < tgtOms && capaiOms >= pacingTgtOms -> OutletHealthStatus.TIME_GONE
+            else -> OutletHealthStatus.DI_BAWAH_TARGET
         }
 }
 
@@ -387,7 +417,22 @@ data class ProductContributionRow(
     val avg13wOmset: Double = 0.0,
     val avgLmOmset: Double = 0.0,
     val delta5wPct: Double? = null,
-    val deltaLmPct: Double? = null
+    val deltaLmPct: Double? = null,
+    val grossOmset: Double = 0.0,
+    val returnAmount: Double = 0.0,
+    val returnPct: Double = 0.0,
+    val returnStatus: ProductReturnStatus = ProductReturnStatus.NORMAL,
+    val oaCount: Int = 0,
+    val dmpBaseCount: Int = 0,
+    val activeOaBaseCount: Int = 0,
+    val penetrationPct: Double = 0.0,
+    val activeOaPenetrationPct: Double = 0.0,
+    val usesDmpBasis: Boolean = true,
+    val dropSizeCarton: Double = 0.0,
+    val paretoClass: ParetoClass = ParetoClass.C,
+    val cumulativeSharePct: Double = 0.0,
+    val trendStatus: ProductTrendStatus = ProductTrendStatus.STABIL,
+    val programTags: Set<ProductProgramTag> = emptySet()
 )
 
 data class RegionSummaryRow(
@@ -434,12 +479,18 @@ data class DashboardComputedData(
     val regions: List<RegionSummaryRow> = emptyList(),
     val salesmanScatter: List<SalesmanScatterPoint> = emptyList(),
     val salesmanTable: List<SalesmanPerformanceRow> = emptyList(),
+    val salesmanTeamSummaries: List<SalesmanTeamSummaryRow> = emptyList(),
+    val salesmanPortfolioKpi: SalesmanPortfolioKpi = SalesmanPortfolioKpi(),
     val activeSalesmanCount: Int = 0,
     val outletRowsAktif: List<OutletMonitoringRow> = emptyList(),
     val outletRowsBelum: List<OutletMonitoringRow> = emptyList(),
     val outletRowsSemua: List<OutletMonitoringRow> = emptyList(),
     val notYetOutletsRaw: List<OutletMasterEntity> = emptyList(),
     val productTable: List<ProductContributionRow> = emptyList(),
+    val productDivisionSummaries: List<ProductGroupSummaryRow> = emptyList(),
+    val productSubbrandSummaries: List<ProductGroupSummaryRow> = emptyList(),
+    val zeroSalesProducts: List<ZeroSalesProductRow> = emptyList(),
+    val productPortfolioKpi: ProductPortfolioKpi = ProductPortfolioKpi(),
     val activeSkuCount: Int = 0,
     val activeSubbrandCount: Int = 0
 )
@@ -577,6 +628,7 @@ data class DashboardUiState(
     val dailyActivityShareSingleId: Long? = null,
     val isSharingDailyActivity: Boolean = false,
     val productMasterList: List<ProductMasterEntity> = emptyList(),
+    val skuRecencyCatalog: List<SkuRecencySummaryEntity> = emptyList(),
     val stockCards: List<StockCardEntity> = emptyList(),
     val stockCardSummary: StockCardKpiSummary = StockCardKpiSummary(),
     val showStockCardForm: Boolean = false,
@@ -591,9 +643,23 @@ data class DashboardUiState(
     val outletViewMode: OutletViewMode = OutletViewMode.CARD,
     val outletSortBy: OutletSortBy = OutletSortBy.OMSET_DESC,
     val outletHealthFilter: OutletHealthFilter = OutletHealthFilter.ALL,
+    val outletMissionFilter: OutletMissionFilter = OutletMissionFilter.ALL,
     val outletSearchQuery: String = "",
+    val isSharingOutletMissionImages: Boolean = false,
     val outletFollowUps: Map<String, OutletFollowUpEntity> = emptyMap(),
     val selectedOutletProfile: OutletProfileDetail? = null,
+    val productTab: ProductTab = ProductTab.SKU,
+    val productViewMode: ProductViewMode = ProductViewMode.CARD,
+    val productSortBy: ProductSortBy = ProductSortBy.OMSET_DESC,
+    val productQuickFilter: ProductQuickFilter = ProductQuickFilter.ALL,
+    val productSearchQuery: String = "",
+    val selectedSkuProfile: SkuProfileDetail? = null,
+    val salesmanTab: SalesmanTab = SalesmanTab.SALESMAN,
+    val salesmanQuickFilter: SalesmanQuickFilter = SalesmanQuickFilter.ALL,
+    val salesmanSortCol: SalesmanSortCol = SalesmanSortCol.OMSET,
+    val salesmanSortDesc: Boolean = true,
+    val salesmanSearchQuery: String = "",
+    val selectedSalesmanProfile: SalesmanProfileDetail? = null,
     val competitorSurveys: List<CompetitorSurveyEntity> = emptyList(),
     val competitorSurveySummary: CompetitorSurveySummary = CompetitorSurveySummary(),
     val showSurveyForm: Boolean = false,

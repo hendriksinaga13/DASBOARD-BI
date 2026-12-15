@@ -118,6 +118,7 @@ fun OutletProfileSheet(
     }
     val (healthBg, healthFg) = when (health) {
         OutletHealthStatus.TERCAPAI -> bi.positiveContainer to bi.positive
+        OutletHealthStatus.TIME_GONE -> bi.infoContainer to bi.info
         OutletHealthStatus.DI_BAWAH_TARGET -> bi.warningContainer to bi.warning
         OutletHealthStatus.BELUM_BELI -> bi.negativeContainer to bi.negative
     }
@@ -386,6 +387,12 @@ fun OutletProfileSheet(
                             }
                         }
                     }
+
+                    OutletMissionDetailCard(
+                        mission = mon.mission,
+                        tipe = profile.tipe,
+                        monitoring = mon
+                    )
                 }
 
                 // Lifetime KPI Summary

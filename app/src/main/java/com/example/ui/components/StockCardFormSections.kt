@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -49,7 +50,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.local.ProductMasterEntity
+import com.example.data.local.SkuRecencySummaryEntity
 import com.example.domain.OutletMonitoringRow
+import com.example.domain.SalesmanCoverageSource
+import com.example.domain.SalesmanDivisionCoverage
 import com.example.domain.StockCardEngine
 import com.example.domain.StockCardItem
 import com.example.ui.theme.JetBrainsMono
@@ -62,6 +66,7 @@ fun StockCardItemsTableEditor(
     onItemsChange: (List<StockCardItem>) -> Unit,
     onAddSkuClick: () -> Unit,
     onAutoFillSuggestedFromHistory: (() -> Unit)? = null,
+    coverage: SalesmanDivisionCoverage = SalesmanDivisionCoverage(),
     modifier: Modifier = Modifier
 ) {
     val bi = LocalBiColors.current
@@ -95,12 +100,40 @@ fun StockCardItemsTableEditor(
                         color = MaterialTheme.colorScheme.primary
                     )
                     Text(
-                        text = "Stok diubah → Saran otomatis terhitung dari riwayat LBP (bisa diedit manual)",
+                        text = "Stok diubah → Saran = Sisa Target (Target − MTD − Stok, bisa diedit manual)",
                         style = MaterialTheme.typography.labelSmall,
                         fontSize = 10.5.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+            }
+
+            // Salesman Division Coverage Badge
+            val (covBg, covFg) = when (coverage.source) {
+                SalesmanCoverageSource.SALESMAN_LBP ->
+                    MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
+                SalesmanCoverageSource.SALES_TEAM_FALLBACK ->
+                    MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer
+                SalesmanCoverageSource.GLOBAL_FALLBACK ->
+                    MaterialTheme.colorScheme.surfaceContainerHighest to MaterialTheme.colorScheme.onSurfaceVariant
+            }
+            Surface(
+                color = covBg,
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("stock_form_coverage_badge")
+            ) {
+                Text(
+                    text = coverage.badgeText,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = JetBrainsMono,
+                    fontWeight = FontWeight.SemiBold,
+                    color = covFg,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                )
             }
 
             Row(
@@ -131,7 +164,7 @@ fun StockCardItemsTableEditor(
                     ) {
                         Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(15.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Saran LBP", fontSize = 12.sp)
+                        Text("Saran Target", fontSize = 12.sp)
                     }
                 }
             }
@@ -272,8 +305,11 @@ private fun StockCardSkuEditableRow(
                     val meta = buildString {
                         if (divLabel.isNotEmpty()) append("$divLabel · ")
                         if (item.pcode.isNotBlank()) append("${item.pcode} · ")
-                        append(item.unit.ifBlank { "carton" })
-                        if (item.avgWeeklyQty > 0.0) {
+                        append(StockCardEngine.shortUnit(item.unit))
+                        if (item.targetMonthlyQty > 0.0 || item.mtdNetQty != 0.0) {
+                            append(" · Tgt ${StockCardEngine.formatQty(item.targetMonthlyQty)}")
+                            append(" · MTD ${StockCardEngine.formatQty(item.mtdNetQty)}")
+                        } else if (item.avgWeeklyQty > 0.0) {
                             append(" · Avg ${StockCardEngine.formatQty(item.avgWeeklyQty)}/mgg")
                         }
                     }
@@ -282,7 +318,7 @@ private fun StockCardSkuEditableRow(
                         style = MaterialTheme.typography.labelSmall,
                         fontFamily = JetBrainsMono,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -331,12 +367,8 @@ private fun StockCardSkuEditableRow(
                         val cleaned = raw.replace(',', '.').filter { it.isDigit() || it == '.' }
                         stockText = cleaned
                         val parsed = cleaned.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
-                        val nextSaran = if (!item.manualSuggestionOverride && item.avgWeeklyQty > 0.0) {
-                            StockCardEngine.computeAutoSuggestedOrder(item.avgWeeklyQty, parsed)
-                        } else {
-                            item.suggestedOrder
-                        }
-                        if (!item.manualSuggestionOverride && item.avgWeeklyQty > 0.0) {
+                        val nextSaran = StockCardEngine.recomputeSuggestedOrderForStock(item, parsed)
+                        if (!item.manualSuggestionOverride) {
                             saranText = formatInputNumber(nextSaran)
                         }
                         onChange(item.copy(currentStock = parsed, suggestedOrder = nextSaran))
@@ -486,9 +518,13 @@ fun StockCardSkuPickerDialog(
     productMaster: List<ProductMasterEntity>,
     fallbackProductNames: List<String>,
     onPick: (pcode: String, productName: String, divisi: String, unit: String) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    skuRecencyCatalog: List<SkuRecencySummaryEntity> = emptyList(),
+    coverage: SalesmanDivisionCoverage = SalesmanDivisionCoverage()
 ) {
     var query by remember { mutableStateOf("") }
+    var filterByCoverage by remember(coverage) { mutableStateOf(coverage.isFiltered) }
+
     data class PickCandidate(
         val pcode: String,
         val name: String,
@@ -497,7 +533,7 @@ fun StockCardSkuPickerDialog(
         val unit: String
     )
 
-    val allCandidates = remember(productMaster, fallbackProductNames) {
+    val allCandidates = remember(productMaster, skuRecencyCatalog, fallbackProductNames) {
         val map = LinkedHashMap<String, PickCandidate>()
         productMaster.forEach { m ->
             val key = m.productName.trim().lowercase(Locale.ROOT)
@@ -518,6 +554,35 @@ fun StockCardSkuPickerDialog(
                 )
             }
         }
+        skuRecencyCatalog.forEach { sku ->
+            val cleanName = sku.productName.trim()
+            val key = cleanName.lowercase(Locale.ROOT)
+            if (cleanName.isNotEmpty() && cleanName != "—") {
+                val cleanDiv = StockCardEngine.cleanDivision(sku.divisi)
+                val existing = map[key]
+                if (existing == null) {
+                    val sub = listOf(
+                        cleanDiv.takeIf { it.isNotEmpty() },
+                        sku.pcode.takeIf { it.isNotBlank() },
+                        "Dari LBP"
+                    ).filterNotNull().joinToString(" · ")
+                    map[key] = PickCandidate(
+                        pcode = sku.pcode.trim(),
+                        name = cleanName,
+                        divisi = cleanDiv,
+                        sub = sub,
+                        unit = sku.unit.ifBlank { "carton" }
+                    )
+                } else if (existing.divisi.isEmpty() && cleanDiv.isNotEmpty()) {
+                    val mergedSub = listOf(cleanDiv, existing.sub).filter { it.isNotBlank() }.joinToString(" · ")
+                    map[key] = existing.copy(
+                        pcode = existing.pcode.ifBlank { sku.pcode.trim() },
+                        divisi = cleanDiv,
+                        sub = mergedSub
+                    )
+                }
+            }
+        }
         fallbackProductNames.forEach { raw ->
             val clean = raw.trim()
             val key = clean.lowercase(Locale.ROOT)
@@ -533,10 +598,18 @@ fun StockCardSkuPickerDialog(
         )
     }
 
-    val filtered = remember(allCandidates, query) {
+    val coverageScoped = remember(allCandidates, coverage, filterByCoverage) {
+        if (filterByCoverage && coverage.isFiltered) {
+            allCandidates.filter { coverage.matchesDivision(it.divisi) }
+        } else {
+            allCandidates
+        }
+    }
+
+    val filtered = remember(coverageScoped, query) {
         val term = query.trim().lowercase(Locale.ROOT)
-        if (term.isEmpty()) allCandidates.take(100)
-        else allCandidates.filter {
+        if (term.isEmpty()) coverageScoped.take(100)
+        else coverageScoped.filter {
             it.name.lowercase(Locale.ROOT).contains(term) ||
                 it.pcode.lowercase(Locale.ROOT).contains(term) ||
                 it.divisi.lowercase(Locale.ROOT).contains(term) ||
@@ -557,6 +630,40 @@ fun StockCardSkuPickerDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+                if (coverage.isFiltered) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = filterByCoverage,
+                            onClick = { filterByCoverage = true },
+                            label = {
+                                Text(
+                                    text = "Coveran (${coverage.shortDivisionsLabel})",
+                                    fontSize = 11.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("sku_picker_coverage_chip")
+                        )
+                        FilterChip(
+                            selected = !filterByCoverage,
+                            onClick = { filterByCoverage = false },
+                            label = {
+                                Text(
+                                    text = "Semua Divisi",
+                                    fontSize = 11.5.sp,
+                                    maxLines = 1
+                                )
+                            },
+                            modifier = Modifier.testTag("sku_picker_all_div_chip")
+                        )
+                    }
+                }
                 if (query.isNotBlank() && filtered.none { it.name.equals(query.trim(), ignoreCase = true) }) {
                     OutlinedButton(
                         onClick = { onPick("", query.trim(), "", "carton") },
@@ -568,36 +675,49 @@ fun StockCardSkuPickerDialog(
                     }
                 }
                 HorizontalDivider()
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 280.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    items(filtered, key = { "${it.pcode}|${it.name}" }) { item ->
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onPick(item.pcode, item.name, item.divisi, item.unit) }
-                        ) {
-                            Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
-                                Text(
-                                    text = item.name,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                if (item.sub.isNotBlank()) {
+                if (filtered.isEmpty()) {
+                    Text(
+                        text = if (filterByCoverage && coverage.isFiltered) {
+                            "Tidak ada SKU cocok di divisi coveran (${coverage.shortDivisionsLabel}). Coba pilih \"Semua Divisi\"."
+                        } else {
+                            "Tidak ada SKU yang cocok."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 12.dp)
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 260.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        items(filtered, key = { "${it.pcode}|${it.name}" }) { item ->
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onPick(item.pcode, item.name, item.divisi, item.unit) }
+                            ) {
+                                Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
                                     Text(
-                                        text = item.sub,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        text = item.name,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
+                                    if (item.sub.isNotBlank()) {
+                                        Text(
+                                            text = item.sub,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
                             }
                         }
