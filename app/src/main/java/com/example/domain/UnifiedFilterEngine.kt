@@ -139,17 +139,24 @@ object UnifiedFilterEngine {
         allMonths: List<String> = emptyList(),
         ignoreTime: Boolean = false
     ): List<TransactionEntity> {
-        val effectiveMonths = if (!ignoreTime && global.activeMonths.isNotEmpty()) {
-            global.activeMonths
-        } else if (!ignoreTime && allMonths.isNotEmpty()) {
-            allMonths.toSet()
-        } else {
-            emptySet()
+        val hasDateRange = global.fromDate.isNotBlank() || global.toDate.isNotBlank()
+        val effectiveMonths: Set<String> = when {
+            ignoreTime || hasDateRange -> emptySet()
+            global.activeMonths.isNotEmpty() -> global.activeMonths
+                .mapNotNull { M245Formatters.normalizeFiscalPeriod(it).takeIf(String::isNotEmpty) }
+                .toSet()
+            allMonths.isNotEmpty() -> allMonths
+                .mapNotNull { M245Formatters.normalizeFiscalPeriod(it).takeIf(String::isNotEmpty) }
+                .toSet()
+            else -> emptySet()
         }
 
         return allRows.filter { r ->
-            if (!ignoreTime && effectiveMonths.isNotEmpty() && !effectiveMonths.contains(r.periode.trim())) {
-                return@filter false
+            if (!ignoreTime && !hasDateRange && effectiveMonths.isNotEmpty()) {
+                val p = M245Formatters.normalizeFiscalPeriod(r.periode)
+                if (p.isEmpty() || !effectiveMonths.contains(p)) {
+                    return@filter false
+                }
             }
             matchTransaction(r, global, local, ignoreTime = ignoreTime)
         }

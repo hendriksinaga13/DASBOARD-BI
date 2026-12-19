@@ -85,8 +85,30 @@ object M245ValueParser {
         if (parts.size > 2) return s.replace(sep.toString(), "")
         val intPart = parts[0]
         val frac = parts.getOrElse(1) { "" }
-        val isThousands = frac.length == 3 && intPart.isNotEmpty() && intPart.trimStart('0').isNotEmpty()
+        // A valid single-separator thousands group MUST have 1..3 leading digits (e.g. 1.500, 150.000).
+        // Strings with >3 leading digits before a single separator (e.g. ERP "150000.000") are decimals,
+        // NOT thousands separators — treating them as thousands inflates values by 1,000x.
+        val isThousands = frac.length == 3 &&
+            intPart.length in 1..3 &&
+            intPart.trimStart('0').isNotEmpty()
         return if (isThousands) intPart + frac else "$intPart.$frac"
+    }
+
+    private val pureWeekRegex = Regex(
+        "^(?:(?:week|minggu|mgg|wk|w)\\s*[-:.]?\\s*)?0*(\\d{1,2})(?:[.,]0+)?$",
+        RegexOption.IGNORE_CASE
+    )
+
+    /**
+     * Normalizes raw Week column text purely from the imported Week column (1..53).
+     * Ignores 0, blank, or invalid values (returns ""). Never computes ISO weeks from dates.
+     */
+    fun normalizeWeekColumn(rawWeek: String?): String {
+        val trimmed = rawWeek?.trim().orEmpty()
+        if (trimmed.isEmpty() || trimmed == "-" || trimmed == "—") return ""
+        val n = pureWeekRegex.matchEntire(trimmed)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            ?: return trimmed
+        return if (n in 1..53) "W$n" else ""
     }
 
     /** Same as [toNum] but returns [fallback] when the value is not finite. */

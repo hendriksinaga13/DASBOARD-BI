@@ -9,6 +9,7 @@ enum class OutletViewMode(val label: String) {
 }
 
 enum class OutletSortBy(val label: String) {
+    URGENCY_DESC("Paling Mendesak"),
     OMSET_DESC("Omset Tertinggi"),
     GAP_WORST("Gap Terbesar"),
     TARGET_DESC("Target Tertinggi"),
@@ -25,6 +26,8 @@ enum class OutletHealthStatus(val label: String) {
 
 enum class OutletHealthFilter(val label: String) {
     ALL("Semua Status"),
+    DROP_30("Drop ≥30%"),
+    LAMA_14H("Lama ≥14h"),
     TERCAPAI("Tercapai"),
     TIME_GONE("Time Gone"),
     DI_BAWAH_TARGET("Di Bawah Target"),

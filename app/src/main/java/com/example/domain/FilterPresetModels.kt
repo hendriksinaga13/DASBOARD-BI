@@ -25,10 +25,10 @@ enum class FilterDimensionGroup(
         )
     ),
     TIM_SALES(
-        title = "Tim & Sales",
+        title = "Tim & Week",
         dimensions = listOf(
-            FilterDimension.SALESMAN,
-            FilterDimension.SALES_TEAM
+            FilterDimension.SALES_TEAM,
+            FilterDimension.WEEK
         )
     ),
     OUTLET(
@@ -44,14 +44,6 @@ enum class FilterDimensionGroup(
             FilterDimension.DIVISI,
             FilterDimension.SUBBRAND,
             FilterDimension.PRODUK
-        )
-    ),
-    WAKTU(
-        title = "Waktu",
-        dimensions = listOf(
-            FilterDimension.PERIODE,
-            FilterDimension.WEEK,
-            FilterDimension.TANGGAL
         )
     )
 }
@@ -132,6 +124,7 @@ object FilterStateCodec {
                     val dim = FilterDimension.entries.firstOrNull {
                         it.key.equals(key, ignoreCase = true)
                     } ?: continue
+                    if (dim == FilterDimension.TANGGAL) continue
                     val arr = selObj.optJSONArray(key) ?: continue
                     val set = LinkedHashSet<String>()
                     for (i in 0 until arr.length()) {
@@ -142,6 +135,12 @@ object FilterStateCodec {
                             rawV
                         }
                         if (v.isNotEmpty()) set.add(v)
+                    }
+                    if (dim == FilterDimension.PERIODE) {
+                        if (set.isNotEmpty() && activeMonths.isEmpty()) {
+                            activeMonths.addAll(set)
+                        }
+                        continue
                     }
                     if (set.isNotEmpty()) selections[dim] = set
                 }
@@ -206,14 +205,10 @@ object FilterStateCodec {
     ): Map<FilterDimension, Set<String>> {
         val cleaned = LinkedHashMap<FilterDimension, Set<String>>()
         for ((dim, chosen) in selections) {
-            val normalizedChosen = if (dim == FilterDimension.PERIODE) {
-                chosen.mapNotNull { M245Formatters.normalizeFiscalPeriod(it).takeIf { p -> p.isNotEmpty() } }.toSet()
-            } else {
-                chosen
-            }
+            if (dim == FilterDimension.PERIODE || dim == FilterDimension.TANGGAL) continue
             val availList = availableOptions[dim].orEmpty()
             if (availList.isEmpty()) {
-                if (normalizedChosen.isNotEmpty()) cleaned[dim] = normalizedChosen
+                if (chosen.isNotEmpty()) cleaned[dim] = chosen
                 continue
             }
             val availByKey = availList.associateBy { opt ->
@@ -221,7 +216,7 @@ object FilterStateCodec {
                 else opt.trim().lowercase(Locale.ROOT)
             }
             val valid = LinkedHashSet<String>()
-            for (c in normalizedChosen) {
+            for (c in chosen) {
                 val key = if (dim == FilterDimension.RAYON) RayonNormalizationEngine.normalizeKey(c)
                 else c.trim().lowercase(Locale.ROOT)
                 availByKey[key]?.let { valid.add(it) }

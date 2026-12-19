@@ -39,22 +39,22 @@ val JetBrainsMono = FontFamily(
     Font(R.font.jetbrains_mono, FontWeight.Bold)
 )
 
-// Warm Linen & Forest Slate — Calm, Warm, Executive Palette
+// Clean White & Light Neutral Gray — Crisp Executive BI Palette
 val ForestSlatePrimary = Color(0xFF1F4E46)
 val ForestSlateDark = Color(0xFF12332D)
-val SoftSageMist = Color(0xFFE2EFEA)
+val SoftSageMist = Color(0xFFE6F0ED)
 val SageMintDarkMode = Color(0xFF7DC4B3)
 
 val WarmTerracotta = Color(0xFF8C5E3C)
-val WarmSandContainer = Color(0xFFF5EAE1)
-val MutedSlateTeal = Color(0xFF4B5D67)
+val WarmSandContainer = Color(0xFFF3ECE6)
+val MutedSlateTeal = Color(0xFF475569)
 
-val WarmLinenBg = Color(0xFFF6F4EF)
-val WarmIvorySurface = Color(0xFFFFFDF9)
-val WarmOatVariant = Color(0xFFEFECE4)
-val DeepPineInk = Color(0xFF1C2321)
-val WarmMossSecondary = Color(0xFF55615D)
-val WarmLinenBorder = Color(0xFFE6E1D6)
+val WarmLinenBg = Color(0xFFF3F4F6)       // Clean Light Gray Active Canvas
+val WarmIvorySurface = Color(0xFFFFFFFF)  // Pure Crisp White Surface
+val WarmOatVariant = Color(0xFFEEF0F3)    // Soft Light Gray Variant
+val DeepPineInk = Color(0xFF111827)       // Sharp Charcoal Ink
+val WarmMossSecondary = Color(0xFF5B6472) // Clean Neutral Slate Secondary
+val WarmLinenBorder = Color(0xFFE5E7EB)   // Crisp Neutral Hairline Border
 
 @Immutable
 data class BiSemanticColors(
@@ -75,26 +75,26 @@ data class BiSemanticColors(
 )
 
 private val LightBiSemanticColors = BiSemanticColors(
-    positive = Color(0xFF1B7A5A),
-    positiveContainer = Color(0xFFE4F4ED),
-    negative = Color(0xFFB83B3B),
-    negativeContainer = Color(0xFFFCEAEA),
-    warning = Color(0xFFB86B1D),
-    warningContainer = Color(0xFFFDF2E2),
-    purple = Color(0xFF6A4E85),
-    purpleContainer = Color(0xFFF1ECF6),
-    info = Color(0xFF2B627A),
-    infoContainer = Color(0xFFE6F1F5),
-    tableHeaderBg = Color(0xFFF2EFE7),
-    tableAltRowBg = Color(0xFFFAF8F3),
+    positive = Color(0xFF15803D),
+    positiveContainer = Color(0xFFECFDF3),
+    negative = Color(0xFFDC2626),
+    negativeContainer = Color(0xFFFEF2F2),
+    warning = Color(0xFFD97706),
+    warningContainer = Color(0xFFFFFBEB),
+    purple = Color(0xFF6D28D9),
+    purpleContainer = Color(0xFFF5F3FF),
+    info = Color(0xFF0369A1),
+    infoContainer = Color(0xFFF0F9FF),
+    tableHeaderBg = Color(0xFFF3F4F6),
+    tableAltRowBg = Color(0xFFF9FAFB),
     borderSubtle = WarmLinenBorder,
     chartPalette = listOf(
         Color(0xFF1F4E46), // Forest Slate
-        Color(0xFFC26D4A), // Warm Terracotta
-        Color(0xFF2D8A68), // Sage Emerald
-        Color(0xFFC88428), // Warm Amber
-        Color(0xFF3B6E8C), // Slate Teal
-        Color(0xFF7A5C93)  // Muted Plum
+        Color(0xFF0369A1), // Clean Ocean Blue
+        Color(0xFF15803D), // Crisp Emerald
+        Color(0xFFD97706), // Clear Amber
+        Color(0xFF6D28D9), // Royal Violet
+        Color(0xFFDC2626)  // Alert Red
     )
 )
 
@@ -126,15 +126,15 @@ val LocalBiColors = staticCompositionLocalOf { LightBiSemanticColors }
 
 private val LightColorScheme = lightColorScheme(
     primary = ForestSlatePrimary,
-    onPrimary = WarmIvorySurface,
+    onPrimary = Color(0xFFFFFFFF),
     primaryContainer = SoftSageMist,
     onPrimaryContainer = ForestSlateDark,
     secondary = WarmTerracotta,
-    onSecondary = WarmIvorySurface,
+    onSecondary = Color(0xFFFFFFFF),
     secondaryContainer = WarmSandContainer,
     onSecondaryContainer = Color(0xFF4A2E1A),
     tertiary = MutedSlateTeal,
-    onTertiary = WarmIvorySurface,
+    onTertiary = Color(0xFFFFFFFF),
     background = WarmLinenBg,
     onBackground = DeepPineInk,
     surface = WarmIvorySurface,
@@ -142,9 +142,9 @@ private val LightColorScheme = lightColorScheme(
     surfaceVariant = WarmOatVariant,
     onSurfaceVariant = WarmMossSecondary,
     outline = WarmLinenBorder,
-    outlineVariant = Color(0xFFD6CFC2),
-    error = Color(0xFFB83B3B),
-    onError = WarmIvorySurface
+    outlineVariant = Color(0xFFD1D5DB),
+    error = Color(0xFFDC2626),
+    onError = Color(0xFFFFFFFF)
 )
 
 private val DarkColorScheme = darkColorScheme(

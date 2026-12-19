@@ -46,13 +46,20 @@ import com.example.domain.DbImportInspection
 import com.example.domain.DbImportMode
 import com.example.domain.DbSourceFormat
 import com.example.domain.LAST_FILTER_SESSION_SETTING_KEY
+import com.example.domain.ShareDetectedKind
+import com.example.domain.ShareImportTarget
+import com.example.domain.ShareReceiverEngine
+import com.example.domain.StagedShareItem
+import com.example.domain.settings.DynamicKpiRuleEngine
 import java.io.BufferedReader
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStreamReader
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
@@ -116,13 +123,72 @@ class M245Repository(
             )
         }
 
+        // Excel .xlsx support for LBP & DMP via lightweight pure-Kotlin OpenXML reader
+        if (displayName.lowercase(Locale.ROOT).endsWith(".xlsx")) {
+            onProgress("Membaca sheet Excel $displayName…")
+            val bytes = appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                ?: throw IllegalArgumentException("Gagal membuka file Excel $displayName")
+            val rows = M245ProductParser.parseXlsxRows(bytes)
+            val pipeText = ShareReceiverEngine.rowsToPipeDelimitedText(rows)
+            val effectiveSize = if (sizeBytes > 0L) sizeBytes else bytes.size.toLong()
+            return@withContext streamImportTabularText(
+                displayName = displayName,
+                sizeBytes = effectiveSize,
+                openStream = { ByteArrayInputStream(pipeText.toByteArray(Charsets.UTF_8)) },
+                onProgress = onProgress
+            )
+        }
+
         // High-throughput memory-bounded streaming import for CSV/TSV/TXT LBP & DMP (supports 100MB - 500MB+)
+        return@withContext streamImportTabularText(
+            displayName = displayName,
+            sizeBytes = sizeBytes,
+            openStream = { appContext.contentResolver.openInputStream(uri) },
+            onProgress = onProgress
+        )
+    }
+
+    suspend fun importStagedDocumentFile(
+        stagedFile: File,
+        displayName: String,
+        onProgress: (String) -> Unit = {}
+    ): ImportSummary = withContext(Dispatchers.IO) {
+        require(stagedFile.exists()) { "File sementara '$displayName' tidak ditemukan." }
+        val sizeBytes = stagedFile.length()
+        val lower = displayName.lowercase(Locale.ROOT)
+
+        if (lower.endsWith(".xlsx") || isFileZipMagic(stagedFile)) {
+            onProgress("Membaca sheet Excel $displayName…")
+            val rows = M245ProductParser.parseXlsxRows(stagedFile.readBytes())
+            val pipeText = ShareReceiverEngine.rowsToPipeDelimitedText(rows)
+            return@withContext streamImportTabularText(
+                displayName = displayName,
+                sizeBytes = sizeBytes,
+                openStream = { ByteArrayInputStream(pipeText.toByteArray(Charsets.UTF_8)) },
+                onProgress = onProgress
+            )
+        }
+
+        streamImportTabularText(
+            displayName = displayName,
+            sizeBytes = sizeBytes,
+            openStream = { stagedFile.inputStream() },
+            onProgress = onProgress
+        )
+    }
+
+    private suspend fun streamImportTabularText(
+        displayName: String,
+        sizeBytes: Long,
+        openStream: () -> java.io.InputStream?,
+        onProgress: (String) -> Unit
+    ): ImportSummary {
         onProgress("Menganalisis header $displayName…")
         var didModifyDb = false
-        try {
+        return try {
             val streamResult = M245Parser.streamParseCsvFile(
                 fileName = displayName,
-                openStream = { appContext.contentResolver.openInputStream(uri) },
+                openStream = openStream,
                 batchSize = 1_500,
                 onPrepareFileType = { fileType ->
                     didModifyDb = true
@@ -171,6 +237,12 @@ class M245Repository(
             }
             throw t
         }
+    }
+
+    private fun isFileZipMagic(file: File): Boolean {
+        val head = ByteArray(4)
+        val n = runCatching { file.inputStream().use { it.read(head) } }.getOrDefault(0)
+        return n >= 4 && ShareReceiverEngine.isZipMagic(head)
     }
 
     suspend fun loadDemoDataset(): List<ImportSummary> = withContext(Dispatchers.IO) {
@@ -525,6 +597,33 @@ class M245Repository(
         dao.upsertSetting(AppSettingEntity(LAST_FILTER_SESSION_SETTING_KEY, json))
     }
 
+    suspend fun getMorningBriefingSentToday(dateKey: String): Set<String> = withContext(Dispatchers.IO) {
+        val raw = dao.getSettingValueOnce("morning_briefing_sent_$dateKey").orEmpty()
+        if (raw.isBlank()) emptySet()
+        else raw.split("\n").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+    }
+
+    suspend fun saveMorningBriefingSentToday(dateKey: String, salesmen: Set<String>) = withContext(Dispatchers.IO) {
+        val encoded = salesmen.map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString("\n")
+        dao.upsertSetting(AppSettingEntity("morning_briefing_sent_$dateKey", encoded))
+    }
+
+    suspend fun getMorningBriefingNoteOnce(): String = withContext(Dispatchers.IO) {
+        dao.getSettingValueOnce("morning_briefing_supervisor_note").orEmpty()
+    }
+
+    suspend fun saveMorningBriefingNote(note: String) = withContext(Dispatchers.IO) {
+        dao.upsertSetting(AppSettingEntity("morning_briefing_supervisor_note", note.trim()))
+    }
+
+    suspend fun saveEveningRecapSentToday(dateKey: String, sent: Boolean) = withContext(Dispatchers.IO) {
+        dao.upsertSetting(AppSettingEntity("evening_recap_sent_$dateKey", if (sent) "1" else "0"))
+    }
+
+    suspend fun saveEveningRecapNote(note: String) = withContext(Dispatchers.IO) {
+        dao.upsertSetting(AppSettingEntity("evening_recap_supervisor_note", note.trim()))
+    }
+
     suspend fun saveFilterPreset(preset: FilterPresetEntity) = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
         dao.upsertFilterPreset(
@@ -846,14 +945,17 @@ class M245Repository(
     suspend fun isDatabaseFileUri(uri: Uri): Boolean = withContext(Dispatchers.IO) {
         val (displayName, _) = queryFileMeta(uri)
         val lower = displayName.lowercase(Locale.ROOT)
-        if (lower.endsWith(".db") || lower.endsWith(".sqlite") || lower.endsWith(".sqlite3")) {
+        if (lower.endsWith(".db") || lower.endsWith(".sqlite") || lower.endsWith(".sqlite3") ||
+            lower.endsWith(".m245db") || lower.endsWith(".sql")
+        ) {
             return@withContext true
         }
-        val head = ByteArray(64)
+        val head = ByteArray(512)
         val read = appContext.contentResolver.openInputStream(uri)?.use { it.read(head) } ?: 0
         if (read <= 0) return@withContext false
         val slice = head.copyOf(read)
         M245DatabaseTransferEngine.isSqliteHeader(slice) ||
+            ShareReceiverEngine.isSqlDumpContent(slice.toString(Charsets.UTF_8)) ||
             (lower.endsWith(".json") && M245DatabaseTransferEngine.isJsonSnapshotPrefix(slice))
     }
 
@@ -1414,5 +1516,222 @@ class M245Repository(
             }
         }
         return name to size
+    }
+
+    // ── Android Share Receiver Staging & Import Pipeline ─────────────────────
+
+    private fun getShareStagingDir(): File = File(appContext.cacheDir, "share_staging").apply { mkdirs() }
+
+    suspend fun stageAndClassifySharedUris(
+        uris: List<Uri>,
+        fallbackMimeType: String?
+    ): List<StagedShareItem> = withContext(Dispatchers.IO) {
+        val stagingDir = getShareStagingDir()
+        uris.mapIndexed { idx, uri ->
+            val (rawName, queriedSize) = runCatching { queryFileMeta(uri) }
+                .getOrDefault("lampiran_${idx + 1}" to 0L)
+            val resolvedMime = runCatching { appContext.contentResolver.getType(uri) }
+                .getOrNull()
+                ?.takeIf { it.isNotBlank() && it != "*/*" }
+                ?: fallbackMimeType.orEmpty()
+            val safeName = ensureDisplayNameExtension(rawName, resolvedMime, idx)
+            val ext = safeName.substringAfterLast('.', "bin").lowercase(Locale.ROOT)
+                .filter { it.isLetterOrDigit() }.ifBlank { "bin" }
+            val stagedFile = File(stagingDir, "share_${System.currentTimeMillis()}_${idx}_${UUID.randomUUID().toString().take(6)}.$ext")
+
+            try {
+                appContext.contentResolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(stagedFile).use { output ->
+                        input.copyTo(output, bufferSize = 32 * 1024)
+                    }
+                } ?: throw IllegalArgumentException("Tidak dapat membaca konten file yang dibagikan.")
+
+                val actualSize = if (stagedFile.length() > 0L) stagedFile.length() else queriedSize
+                val headBuf = ByteArray(4096)
+                val headRead = stagedFile.inputStream().use { it.read(headBuf) }.coerceAtLeast(0)
+                val headBytes = headBuf.copyOf(headRead)
+
+                val isXlsxCandidate = safeName.lowercase(Locale.ROOT).endsWith(".xlsx") ||
+                    (ShareReceiverEngine.isZipMagic(headBytes) && (resolvedMime.contains("spreadsheet") || resolvedMime.contains("excel")))
+
+                val xlsxHeaders = if (isXlsxCandidate && actualSize <= 25L * 1024L * 1024L) {
+                    runCatching {
+                        val rows = M245ProductParser.parseXlsxRows(stagedFile.readBytes())
+                        val headerHint = Regex("faktur|tanggal|outlet|produk|pcode|sku|salesman|qty|pelanggan|subbrand|kemasan", RegexOption.IGNORE_CASE)
+                        rows.take(15).firstOrNull { r -> r.any { headerHint.containsMatchIn(it) } }
+                            ?: rows.firstOrNull { r -> r.any { it.isNotBlank() } }
+                            ?: emptyList()
+                    }.getOrDefault(emptyList())
+                } else {
+                    emptyList()
+                }
+
+                val sampleText = if (!ShareReceiverEngine.isSqliteMagic(headBytes) &&
+                    !ShareReceiverEngine.isImageMagic(headBytes) &&
+                    !ShareReceiverEngine.isZipMagic(headBytes) &&
+                    !ShareReceiverEngine.isLegacyOleXlsMagic(headBytes)
+                ) {
+                    headBytes.toString(Charsets.UTF_8)
+                } else {
+                    ""
+                }
+
+                val classification = ShareReceiverEngine.classifyFileSignature(
+                    displayName = safeName,
+                    mimeType = resolvedMime,
+                    headBytes = headBytes,
+                    sampleText = sampleText,
+                    tabularHeaders = xlsxHeaders
+                )
+
+                StagedShareItem(
+                    id = stagedFile.name,
+                    displayName = safeName,
+                    stagedFilePath = stagedFile.absolutePath,
+                    mimeType = resolvedMime,
+                    sizeBytes = actualSize,
+                    detectedKind = classification.detectedKind,
+                    selectedTarget = classification.defaultTarget,
+                    previewSubtitle = classification.previewSubtitle,
+                    isSupported = classification.isSupported,
+                    errorReason = classification.errorReason
+                )
+            } catch (e: Exception) {
+                runCatching { stagedFile.delete() }
+                StagedShareItem(
+                    id = "err_${System.currentTimeMillis()}_$idx",
+                    displayName = safeName,
+                    stagedFilePath = "",
+                    mimeType = resolvedMime,
+                    sizeBytes = queriedSize,
+                    detectedKind = ShareDetectedKind.UNSUPPORTED,
+                    selectedTarget = ShareImportTarget.UNSUPPORTED,
+                    previewSubtitle = "Gagal membaca file dari aplikasi pengirim",
+                    isSupported = false,
+                    errorReason = e.localizedMessage ?: "Izin akses file ditolak atau file rusak."
+                )
+            }
+        }
+    }
+
+    suspend fun inspectStagedDatabaseFile(
+        stagedFile: File,
+        displayName: String
+    ): DbImportInspection = withContext(Dispatchers.IO) {
+        require(stagedFile.exists()) { "File database sementara tidak tersedia." }
+        val tempDir = File(appContext.cacheDir, "db_imports").apply { mkdirs() }
+        val ext = displayName.substringAfterLast('.', "db").lowercase(Locale.ROOT)
+            .filter { it.isLetterOrDigit() }.ifBlank { "db" }
+        val inspectCopy = File(tempDir, "share_inspect_${System.currentTimeMillis()}.$ext")
+        stagedFile.copyTo(inspectCopy, overwrite = true)
+        try {
+            M245DatabaseTransferEngine.inspectFile(inspectCopy, displayName, inspectCopy.length())
+        } catch (e: Exception) {
+            runCatching { inspectCopy.delete() }
+            throw e
+        }
+    }
+
+    suspend fun importStagedProductMasterFile(
+        stagedFile: File,
+        displayName: String
+    ): ImportSummary = withContext(Dispatchers.IO) {
+        require(stagedFile.exists()) { "File produk sementara '$displayName' tidak ditemukan." }
+        val parsed = stagedFile.inputStream().use { stream ->
+            M245ProductParser.parseStream(displayName, stream)
+        }
+        parsed.products.chunked(500).forEach { chunk ->
+            dao.upsertProductMasters(chunk)
+        }
+        runCatching { rebuildRollupTables() }
+        ImportSummary(
+            fileName = displayName,
+            fileType = "PRODUK",
+            rowCount = parsed.products.size,
+            errors = parsed.errors
+        )
+    }
+
+    suspend fun importStagedDynamicKpiTemplateFile(stagedFile: File): Int = withContext(Dispatchers.IO) {
+        require(stagedFile.exists()) { "File template KPI sementara tidak ditemukan." }
+        val raw = stagedFile.readText(Charsets.UTF_8)
+        val imported = DynamicKpiRuleEngine.importRulesFromJson(raw)
+        if (imported.isEmpty()) {
+            throw IllegalArgumentException("File JSON tidak memuat aturan Studio KPI Dinamis yang valid.")
+        }
+        val now = System.currentTimeMillis()
+        imported.forEachIndexed { idx, rule ->
+            dao.upsertSettingConfig(DynamicKpiRuleEngine.toEntity(rule.copy(updatedAt = now + idx)))
+        }
+        imported.size
+    }
+
+    suspend fun copyStagedPhotoToDailyActivity(stagedFile: File): String = withContext(Dispatchers.IO) {
+        require(stagedFile.exists() && stagedFile.length() > 0L) { "Foto sementara tidak ditemukan." }
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(stagedFile.absolutePath, boundsOpts)
+        val sampleSize = computeInSampleSize(boundsOpts.outWidth, boundsOpts.outHeight, 1280)
+        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        val decoded = BitmapFactory.decodeFile(stagedFile.absolutePath, decodeOpts)
+            ?: throw IllegalArgumentException("Format foto tidak didukung.")
+        val scaled = scaleDownIfNeeded(decoded, 1280)
+        val outFile = File(getDailyActivityPhotosDir(), "daily_share_${System.currentTimeMillis()}_${(100..999).random()}.jpg")
+        FileOutputStream(outFile).use { fos ->
+            scaled.compress(Bitmap.CompressFormat.JPEG, 82, fos)
+        }
+        if (scaled !== decoded) decoded.recycle()
+        scaled.recycle()
+        outFile.absolutePath
+    }
+
+    suspend fun copyStagedPhotoToSurvey(stagedFile: File): String = withContext(Dispatchers.IO) {
+        require(stagedFile.exists() && stagedFile.length() > 0L) { "Foto sementara tidak ditemukan." }
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(stagedFile.absolutePath, boundsOpts)
+        val sampleSize = computeInSampleSize(boundsOpts.outWidth, boundsOpts.outHeight, 1280)
+        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        val decoded = BitmapFactory.decodeFile(stagedFile.absolutePath, decodeOpts)
+            ?: throw IllegalArgumentException("Format foto tidak didukung.")
+        val scaled = scaleDownIfNeeded(decoded, 1280)
+        val outFile = File(getSurveyPhotosDir(), "survey_share_${System.currentTimeMillis()}.jpg")
+        FileOutputStream(outFile).use { fos ->
+            scaled.compress(Bitmap.CompressFormat.JPEG, 82, fos)
+        }
+        if (scaled !== decoded) decoded.recycle()
+        scaled.recycle()
+        outFile.absolutePath
+    }
+
+    fun cleanupStagedShareFiles(paths: List<String>) {
+        paths.forEach { path ->
+            if (path.isNotBlank()) {
+                runCatching {
+                    val f = File(path)
+                    if (f.exists() && f.parentFile?.name == "share_staging") {
+                        f.delete()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun ensureDisplayNameExtension(rawName: String, mimeType: String, index: Int): String {
+        val clean = rawName.trim().ifBlank { "file_kiriman_${index + 1}" }
+        if (clean.contains('.')) return clean
+        val lowerMime = mimeType.lowercase(Locale.ROOT)
+        val guessedExt = when {
+            lowerMime.contains("spreadsheetml") -> "xlsx"
+            lowerMime.contains("csv") -> "csv"
+            lowerMime.contains("tab-separated") -> "tsv"
+            lowerMime.contains("json") -> "json"
+            lowerMime.contains("sql") && !lowerMime.contains("sqlite") -> "sql"
+            lowerMime.contains("sqlite") -> "db"
+            lowerMime.startsWith("image/png") -> "png"
+            lowerMime.startsWith("image/webp") -> "webp"
+            lowerMime.startsWith("image/") -> "jpg"
+            lowerMime.startsWith("text/") -> "txt"
+            else -> ""
+        }
+        return if (guessedExt.isNotBlank()) "$clean.$guessedExt" else clean
     }
 }

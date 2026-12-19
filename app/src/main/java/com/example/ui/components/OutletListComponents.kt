@@ -1,8 +1,10 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,14 +13,18 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.Lightbulb
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material3.HorizontalDivider
@@ -32,6 +38,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -44,12 +54,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.local.OutletFollowUpEntity
 import com.example.domain.M245Formatters
+import com.example.domain.OutletDropRiskEngine
 import com.example.domain.OutletFollowUpStatus
 import com.example.domain.OutletHealthStatus
 import com.example.domain.OutletMissionEngine
 import com.example.domain.OutletMissionPillarStatus
 import com.example.domain.OutletMissionSummary
 import com.example.domain.OutletMonitoringRow
+import com.example.domain.OutletRiskSeverity
 import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.LocalBiColors
 
@@ -76,26 +88,42 @@ data class OutletTotals(
 @Composable
 fun OutletMissionListHeaderBar(
     totalCount: Int,
+    activeFilterLabel: String = "",
+    isSelectionMode: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    Surface(
-        color = MaterialTheme.colorScheme.primary,
-        shape = RoundedCornerShape(12.dp),
+    Row(
         modifier = modifier
             .fillMaxWidth()
-            .testTag("outlet_mission_list_header")
+            .padding(horizontal = 2.dp, vertical = 2.dp)
+            .testTag("outlet_mission_list_header"),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(
-            text = "RINCIAN PER OUTLET (${M245Formatters.fmtInt(totalCount)} TOKO)",
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.ExtraBold,
-            letterSpacing = 0.5.sp,
-            color = MaterialTheme.colorScheme.onPrimary,
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "Rincian Per Outlet (${M245Formatters.fmtInt(totalCount)} toko)",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = when {
+                    isSelectionMode -> "Ketuk outlet lain untuk memilih · Tekan titik 3 di atas untuk aksi"
+                    activeFilterLabel.isNotBlank() -> "Filter aktif: $activeFilterLabel · Tekan lama untuk multi-select"
+                    else -> "Tekan lama pada outlet untuk mengaktifkan multi-select"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun OutletSummaryCard(
     row: OutletMonitoringRow,
@@ -104,12 +132,20 @@ fun OutletSummaryCard(
     onTogglePriority: () -> Unit,
     indexNumber: Int = 0,
     showSalesmanMeta: Boolean = true,
+    isSelectionMode: Boolean = false,
+    isSelected: Boolean = false,
+    onLongClick: (() -> Unit)? = null,
+    onQuickWhatsApp: (() -> Unit)? = null,
+    onQuickNote: (() -> Unit)? = null,
+    onQuickVisit: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val bi = LocalBiColors.current
+    val haptic = LocalHapticFeedback.current
     val isPriority = followUp?.isPriority == true
     val followStatus = OutletFollowUpStatus.fromCode(followUp?.status)
     val hasNote = !followUp?.note.isNullOrBlank() || !followUp?.nextVisitDate.isNullOrBlank()
+    val risk = OutletDropRiskEngine.assess(row, followUp)
 
     val isOaActive = row.oaFlag == 1
     val oaLabel = if (isOaActive) "OA" else "NON OA"
@@ -136,17 +172,37 @@ fun OutletSummaryCard(
     }
 
     Surface(
-        color = MaterialTheme.colorScheme.surface,
+        color = if (isSelected) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+        } else {
+            MaterialTheme.colorScheme.surface
+        },
         shape = RoundedCornerShape(14.dp),
         border = BorderStroke(
-            width = if (isPriority) 1.15.dp else 0.75.dp,
-            color = if (isPriority) bi.warning.copy(alpha = 0.65f) else bi.borderSubtle.copy(alpha = 0.9f)
+            width = when {
+                isSelected -> 1.5.dp
+                isPriority -> 1.15.dp
+                else -> 0.75.dp
+            },
+            color = when {
+                isSelected -> MaterialTheme.colorScheme.primary
+                isPriority -> bi.warning.copy(alpha = 0.65f)
+                else -> bi.borderSubtle.copy(alpha = 0.95f)
+            }
         ),
-        shadowElevation = 0.5.dp,
+        shadowElevation = if (isSelected) 1.5.dp else 0.5.dp,
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = {
+                    if (onLongClick != null) {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onLongClick()
+                    }
+                }
+            )
             .testTag("outlet_card_${row.key}")
     ) {
         Column(
@@ -225,18 +281,34 @@ fun OutletSummaryCard(
                     maxLines = 1
                 )
 
-                IconButton(
-                    onClick = onTogglePriority,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("outlet_priority_btn_${row.key}")
-                ) {
-                    Icon(
-                        imageVector = if (isPriority) Icons.Default.Star else Icons.Default.StarBorder,
-                        contentDescription = if (isPriority) "Hapus prioritas" else "Tandai prioritas",
-                        tint = if (isPriority) bi.warning else mutedColor.copy(alpha = 0.7f),
-                        modifier = Modifier.size(19.dp)
-                    )
+                if (isSelectionMode) {
+                    IconButton(
+                        onClick = onClick,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("outlet_select_checkbox_${row.key}")
+                    ) {
+                        Icon(
+                            imageVector = if (isSelected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                            contentDescription = if (isSelected) "Terpilih" else "Pilih outlet",
+                            tint = if (isSelected) MaterialTheme.colorScheme.primary else mutedColor.copy(alpha = 0.7f),
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                } else {
+                    IconButton(
+                        onClick = onTogglePriority,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("outlet_priority_btn_${row.key}")
+                    ) {
+                        Icon(
+                            imageVector = if (isPriority) Icons.Default.Star else Icons.Default.StarBorder,
+                            contentDescription = if (isPriority) "Hapus prioritas" else "Tandai prioritas",
+                            tint = if (isPriority) bi.warning else mutedColor.copy(alpha = 0.7f),
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
                 }
             }
 
@@ -259,6 +331,68 @@ fun OutletSummaryCard(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(end = 9.dp)
             )
+
+            // Risk Badges for Drop >=30% or Lama >=14h
+            if (risk.isDrop30 || risk.isDormant14d) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 2.dp, end = 9.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (risk.isDrop30) {
+                        Surface(
+                            color = bi.negativeContainer,
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text(
+                                text = "Drop -${risk.dropPct.toInt()}%",
+                                fontFamily = JetBrainsMono,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 10.sp,
+                                color = bi.negative,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    if (risk.isDormant14d) {
+                        val dormantLabel = if (row.daysSinceLastOrder != null && row.daysSinceLastOrder >= 14) {
+                            "Lama ${row.daysSinceLastOrder}h"
+                        } else {
+                            "Belum Beli"
+                        }
+                        Surface(
+                            color = bi.warningContainer,
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text(
+                                text = dormantLabel,
+                                fontFamily = JetBrainsMono,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 10.sp,
+                                color = bi.warning,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    if (risk.severity == OutletRiskSeverity.KRITIS) {
+                        Surface(
+                            color = bi.negative,
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text(
+                                text = "KRITIS",
+                                fontFamily = JetBrainsMono,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 9.5.sp,
+                                color = Color.White,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
+            }
 
             // Row 3: Single-line benchmark & MTD strip
             // "AVG 5W: 2JT | 13W: 3JT | LM: 2.5JT | MTD: 12JT"
@@ -345,6 +479,99 @@ fun OutletSummaryCard(
                     )
                 }
             }
+
+            // 1-Tap Quick Action Strip (hidden during Multi-Select so tapping card cleanly toggles selection)
+            if (!isSelectionMode && (onQuickWhatsApp != null || onQuickNote != null || onQuickVisit != null)) {
+                HorizontalDivider(
+                    color = bi.borderSubtle.copy(alpha = 0.65f),
+                    modifier = Modifier.padding(top = 5.dp, bottom = 3.dp, end = 9.dp)
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(end = 9.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (onQuickWhatsApp != null) {
+                        OutletCardQuickActionPill(
+                            icon = Icons.Default.Send,
+                            label = "WA Sales",
+                            accent = MaterialTheme.colorScheme.primary,
+                            container = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                            onClick = onQuickWhatsApp,
+                            testTag = "outlet_quick_wa_${row.key}",
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    if (onQuickNote != null) {
+                        OutletCardQuickActionPill(
+                            icon = Icons.Default.EditNote,
+                            label = if (hasNote) "Catatan ✓" else "Catatan",
+                            accent = if (hasNote) bi.warning else MaterialTheme.colorScheme.onSurfaceVariant,
+                            container = if (hasNote) bi.warningContainer.copy(alpha = 0.5f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                            onClick = onQuickNote,
+                            testTag = "outlet_quick_note_${row.key}",
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    if (onQuickVisit != null) {
+                        val visited = followStatus == OutletFollowUpStatus.DIKUNJUNGI || followStatus == OutletFollowUpStatus.SELESAI
+                        OutletCardQuickActionPill(
+                            icon = Icons.Default.CheckCircle,
+                            label = if (visited) followStatus.label else "Kunjungi",
+                            accent = if (visited) bi.positive else MaterialTheme.colorScheme.onSurface,
+                            container = if (visited) bi.positiveContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                            onClick = onQuickVisit,
+                            testTag = "outlet_quick_visit_${row.key}",
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OutletCardQuickActionPill(
+    icon: ImageVector,
+    label: String,
+    accent: Color,
+    container: Color,
+    onClick: () -> Unit,
+    testTag: String,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(10.dp),
+        color = container,
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .testTag(testTag)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = accent,
+                modifier = Modifier.size(15.dp)
+            )
+            Spacer(modifier = Modifier.width(5.dp))
+            Text(
+                text = label,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Bold,
+                color = accent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

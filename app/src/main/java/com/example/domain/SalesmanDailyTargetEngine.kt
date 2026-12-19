@@ -204,16 +204,15 @@ object SalesmanDailyTargetEngine {
             !latestMonth.isNullOrBlank() -> setOf(latestMonth)
             else -> emptySet()
         }
-        val periodLabel = when {
-            effectiveMtdMonths.size == 1 -> M245Formatters.formatMonthLabel(effectiveMtdMonths.first())
-            effectiveMtdMonths.size in 2..3 -> effectiveMtdMonths.sorted().joinToString("-") {
-                M245Formatters.formatMonthLabel(it)
-            }
-            effectiveMtdMonths.size > 3 -> "${effectiveMtdMonths.size} Periode"
-            else -> generatedDateLabel
+        val periodLabel = if (uiState.filterState.fromDate.isNotBlank() || uiState.filterState.toDate.isNotBlank()) {
+            FilterStateCodec.formatDateRangeChip(uiState.filterState.fromDate, uiState.filterState.toDate)
+        } else if (effectiveMtdMonths.isNotEmpty()) {
+            M245Formatters.formatActivePeriodsSummary(effectiveMtdMonths)
+        } else {
+            generatedDateLabel
         }
 
-        // Reference date for W5 (35d), W13 (91d), and "X hari lalu"
+        // Reference date solely for "X hari lalu" recency badge
         var maxTxEpochMillis = 0L
         for (t in smAllTx) {
             val ms = parseIsoDateMillis(t.day)
@@ -221,59 +220,39 @@ object SalesmanDailyTargetEngine {
         }
         val todayMillis = stripTimeMillis(nowDate.time)
         val refEpochMillis = if (maxTxEpochMillis > 0L) max(todayMillis, maxTxEpochMillis) else todayMillis
-        val anchorRollingMillis = if (maxTxEpochMillis > 0L) maxTxEpochMillis else todayMillis
-        // Use unified AggregateBenchmarkEngine (data-driven Periode-Week + 4-4-5 fallback) for 5W & 13W
-        val mtdRowsForAnchor = smAllTx.filter { t ->
-            effectiveMtdMonths.isEmpty() ||
-                t.periode.trim() in effectiveMtdMonths ||
-                (t.day.length >= 7 && t.day.substring(0, 7) in effectiveMtdMonths)
-        }
-        val benchAnchor = AggregateBenchmarkEngine.resolveAnchor(
-            allRows = allTransactions,
-            filteredRows = mtdRowsForAnchor.ifEmpty { smAllTx },
-            globalFilter = uiState.filterState
-        )
-        val anchorYear = benchAnchor?.activeYear ?: java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
-        val w5Keys = benchAnchor?.w5Keys.orEmpty()
-        val w13Keys = benchAnchor?.w13Keys.orEmpty()
-        val w5Divisor = max(1, w5Keys.size).toDouble()
-        val w13Divisor = max(1, w13Keys.size).toDouble()
-        val periodTargetWeeks = (benchAnchor?.activePeriodExpectedWeeks ?: 4).coerceAtLeast(1).toDouble()
 
-        // 3. Aggregate per-outlet transactions for W5, W13, MTD, Last Order
-        val outletTxMap = HashMap<String, MutableOutletTxStats>()
+        // SINGLE SOURCE OF TRUTH: delegate MTD, 5W, 13W, and LM directly to AggregateBenchmarkEngine
+        val smScopedFilter = uiState.filterState.copy(
+            activeMonths = effectiveMtdMonths,
+            selections = uiState.filterState.selections.toMutableMap().apply {
+                put(FilterDimension.SALESMAN, setOf(sm))
+            }
+        )
+        val smFilteredMtdTx = UnifiedFilterEngine.filterTransactions(
+            allRows = allTransactions,
+            global = smScopedFilter,
+            allMonths = uiState.computed.allMonths
+        )
+        val (benchSummary, outletAggByIdentity) = AggregateBenchmarkEngine.computeWithEntityBreakdown(
+            allRows = allTransactions,
+            filteredRows = smFilteredMtdTx,
+            globalFilter = smScopedFilter,
+            fakturOnly = false,
+            keyExtractor = { normalizeOutletIdentity(it.outletKey, it.outletNo, it.outlet) }
+        )
+        val periodTargetWeeks = benchSummary.activePeriodExpectedWeeks.coerceAtLeast(1).toDouble()
+
+        // Track only lastOrderMillis per outlet (recency metadata, NOT 5W/13W/MTD math)
+        val lastOrderByIdentity = HashMap<String, Long>()
         val targetIdentitySet = outletMap.keys
         for (t in smAllTx) {
+            if (t.tt != "F") continue
             val idKey = normalizeOutletIdentity(t.outletKey, t.outletNo, t.outlet)
             if (idKey !in targetIdentitySet) continue
-            val stats = outletTxMap.getOrPut(idKey) { MutableOutletTxStats() }
             val txMillis = parseIsoDateMillis(t.day)
-            val amt = M245CanonicalMath.netOmset(t)
-
-            val inMtd = if (effectiveMtdMonths.isEmpty()) {
-                true
-            } else {
-                t.periode.trim() in effectiveMtdMonths ||
-                    (t.day.length >= 7 && t.day.substring(0, 7) in effectiveMtdMonths)
-            }
-            if (inMtd) {
-                stats.mtdOmset += amt
-                if (t.tt == "F" && amt > 0.0) {
-                    stats.hasMtdFaktur = true
-                }
-            }
-            val wk = AggregateBenchmarkEngine.weekKeyOf(t, anchorYear)
-            if (wk != null) {
-                if (wk in w5Keys) {
-                    stats.w5Sum += amt
-                }
-                if (wk in w13Keys) {
-                    stats.w13Sum += amt
-                }
-            }
-            if (txMillis > 0L && t.tt == "F" && txMillis > stats.lastOrderMillis) {
-                stats.lastOrderMillis = txMillis
-                stats.lastOrderIso = t.day.trim()
+            if (txMillis > 0L) {
+                val prev = lastOrderByIdentity[idKey] ?: 0L
+                if (txMillis > prev) lastOrderByIdentity[idKey] = txMillis
             }
         }
 
@@ -394,14 +373,14 @@ object SalesmanDailyTargetEngine {
             )
         }
 
-        // 6. Build Outlet Cards
+        // 6. Build Outlet Cards (values read straight from single AggregateBenchmarkEngine)
         val rawCards = outletMap.values.map { seed ->
-            val stats = outletTxMap[seed.identityKey] ?: MutableOutletTxStats()
+            val agg = outletAggByIdentity[seed.identityKey]
             val mon = monitoringByIdentity[seed.identityKey]
-            val mtdRp = max(0.0, stats.mtdOmset)
-            val isOa = stats.hasMtdFaktur || mtdRp > 0.0
-            val w5Weekly = if (w5Keys.isNotEmpty()) max(0.0, stats.w5Sum / w5Divisor) else 0.0
-            val w13Weekly = if (w13Keys.isNotEmpty()) max(0.0, stats.w13Sum / w13Divisor) else 0.0
+            val mtdRp = max(0.0, agg?.currentOmset ?: 0.0)
+            val isOa = agg?.hasCurrentFaktur == true || mtdRp > 0.0
+            val w5Weekly = max(0.0, agg?.avg5wOmset ?: 0.0)
+            val w13Weekly = max(0.0, agg?.avg13wOmset ?: 0.0)
 
             val monTarget = mon?.tgtOms?.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
             val baselineTarget = max(w13Weekly * periodTargetWeeks, w5Weekly * periodTargetWeeks)
@@ -412,14 +391,14 @@ object SalesmanDailyTargetEngine {
             }
             val gapRp = if (headlineTarget > 0.0) mtdRp - headlineTarget else 0.0
 
-            val daysAgo = if (stats.lastOrderMillis > 0L) {
-                val diff = TimeUnit.MILLISECONDS.toDays(max(0L, refEpochMillis - stats.lastOrderMillis)).toInt()
-                diff
+            val lastOrderMillis = lastOrderByIdentity[seed.identityKey] ?: 0L
+            val daysAgo = if (lastOrderMillis > 0L) {
+                TimeUnit.MILLISECONDS.toDays(max(0L, refEpochMillis - lastOrderMillis)).toInt()
             } else {
                 null
             }
-            val lastOrderDisplay = if (stats.lastOrderMillis > 0L) {
-                SimpleDateFormat("dd/MM/yyyy", Locale.US).format(Date(stats.lastOrderMillis))
+            val lastOrderDisplay = if (lastOrderMillis > 0L) {
+                SimpleDateFormat("dd/MM/yyyy", Locale.US).format(Date(lastOrderMillis))
             } else {
                 ""
             }

@@ -200,7 +200,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                         .mapNotNull { DynamicKpiRuleEngine.fromEntity(it) }
                         .sortedWith(compareBy<DynamicKpiRule> { it.sortOrder }.thenByDescending { it.updatedAt })
 
-                    // Executive respects Filter Global ∩ Filter Khusus Executive (using canonical normalized Rayon)
+                    // Executive uses the exact same unified Global Filter + single AggregateBenchmarkEngine
                     val execScopedNonTimeTx = normTxs.filter { r ->
                         UnifiedFilterEngine.matchTransaction(r, bundle.globalFilter, bundle.localFilter, ignoreTime = true)
                     }
@@ -212,7 +212,8 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                     val execFilteredTx = UnifiedFilterEngine.filterTransactions(
                         allRows = normTxs,
                         global = bundle.globalFilter,
-                        local = bundle.localFilter
+                        local = bundle.localFilter,
+                        allMonths = bundle.dataset.allKnownMonths
                     )
                     val (execBenchmark, salesmanAggMap) = AggregateBenchmarkEngine.computeWithEntityBreakdown(
                         allRows = normTxs,

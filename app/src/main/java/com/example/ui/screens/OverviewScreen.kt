@@ -19,7 +19,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.CompareArrows
+import androidx.compose.material.icons.filled.PieChart
+import androidx.compose.material.icons.filled.ShowChart
 import androidx.compose.material.icons.filled.TrendingDown
 import androidx.compose.material.icons.filled.TrendingFlat
 import androidx.compose.material.icons.filled.TrendingUp
@@ -33,6 +37,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -42,6 +50,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.domain.AggregateBenchmarkSummary
 import com.example.domain.AppTab
 import com.example.domain.BusinessInsightItem
 import com.example.domain.ComparisonSummary
@@ -49,6 +58,7 @@ import com.example.domain.DailySnapshot
 import com.example.domain.DashboardUiState
 import com.example.domain.FilterDimension
 import com.example.domain.FilterScope
+import com.example.domain.HomeCommandCenterEngine
 import com.example.domain.KpiSummary
 import com.example.domain.LocalFilterState
 import com.example.domain.M245Formatters
@@ -59,18 +69,20 @@ import com.example.domain.SalesmanChartType
 import com.example.domain.TrendAnalytics
 import com.example.domain.TrendMetric
 import com.example.domain.TrendMode
+import com.example.domain.settings.ExecutiveDashboardSummary
 import com.example.domain.settings.NplRuleEvaluation
 import com.example.ui.components.BiKpiCard
 import com.example.ui.components.BiSectionCard
 import com.example.ui.components.ChannelDonutChart
+import com.example.ui.components.CollapsibleHomeSectionCard
 import com.example.ui.components.DeltaPill
 import com.example.ui.components.EmptyDashboardState
 import com.example.ui.components.HomeInsightSummaryCard
+import com.example.ui.components.HomeUnifiedCommandCard
 import com.example.ui.components.KpiAccent
 import com.example.ui.components.NplMonthlyTrendCard
 import com.example.ui.components.RankedHorizontalBarList
 import com.example.ui.components.SalesmanProductivityChart
-import com.example.ui.components.ScreenLocalFilterStrip
 import com.example.ui.components.SegmentedSelector
 import com.example.ui.components.TrendAreaLineChart
 import com.example.ui.theme.JetBrainsMono
@@ -79,6 +91,7 @@ import com.example.ui.theme.LocalBiColors
 @Composable
 fun OverviewScreen(
     uiState: DashboardUiState,
+    executiveSummary: ExecutiveDashboardSummary = ExecutiveDashboardSummary(),
     nplEvaluations: List<NplRuleEvaluation>,
     onOpenNplSettings: () -> Unit,
     onOpenFilePicker: () -> Unit,
@@ -96,18 +109,42 @@ fun OverviewScreen(
     onOpenGlobalFilter: () -> Unit = {},
     onInsightClick: (BusinessInsightItem) -> Unit = {},
     onOpenAllInsights: () -> Unit = {},
+    onJumpOutletDrop: () -> Unit = {},
+    onJumpOutletNotYet: () -> Unit = {},
+    onJumpSalesmanCritical: () -> Unit = {},
+    onJumpProductFalling: () -> Unit = {},
+    onJumpProductHighReturn: () -> Unit = {},
+    onShareHomeWhatsApp: () -> Unit = {},
+    onOpenMorningBriefing: () -> Unit = {},
+    onOpenEveningRecap: () -> Unit = {},
+    onOpenTargetSettings: () -> Unit = {},
+    onExportCsv: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val computed = uiState.computed
     val bi = LocalBiColors.current
-    val localFilter = uiState.localFilters[FilterScope.OVERVIEW] ?: LocalFilterState()
+
+    val commandSnapshot = remember(computed, executiveSummary, uiState.insightSummary, uiState.workingDaysHk) {
+        HomeCommandCenterEngine.buildSnapshot(
+            computed = computed,
+            executiveSummary = executiveSummary,
+            insightSummary = uiState.insightSummary,
+            workingDaysHk = uiState.workingDaysHk
+        )
+    }
+
+    var isSnapshotInsightExpanded by remember { mutableStateOf(false) }
+    var isPvmComparisonExpanded by remember { mutableStateOf(false) }
+    var isTrendsExpanded by remember { mutableStateOf(false) }
+    var isCompositionExpanded by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
             .testTag("overview_screen_list"),
-        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 92.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 96.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         if (computed.totalRowCount == 0 && uiState.files.isEmpty()) {
             item(key = "empty_state") {
@@ -119,25 +156,12 @@ fun OverviewScreen(
             return@LazyColumn
         }
 
-        item(key = "overview_local_filter") {
-            ScreenLocalFilterStrip(
-                scope = FilterScope.OVERVIEW,
-                globalFilter = uiState.filterState,
-                localFilter = localFilter,
-                onOpenDimension = onOpenLocalDimension,
-                onResetLocal = onResetLocalFilter,
-                onRemoveLocalDimension = onRemoveLocalDimension,
-                onPromoteToGlobal = onPromoteLocalToGlobal,
-                onOpenGlobalFilter = onOpenGlobalFilter
-            )
-        }
-
         computed.activePeriodWarnings?.let { (periodCount, periodLabel) ->
             item(key = "period_warning") {
                 Surface(
                     color = bi.warningContainer,
-                    shape = MaterialTheme.shapes.medium,
-                    border = BorderStroke(1.dp, bi.warning.copy(alpha = 0.45f)),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(0.9.dp, bi.warning.copy(alpha = 0.45f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -167,156 +191,220 @@ fun OverviewScreen(
             }
         }
 
-        if (uiState.insightSummary.totalCount > 0) {
-            item(key = "overview_home_insight") {
-                HomeInsightSummaryCard(
-                    insights = uiState.insights,
-                    summary = uiState.insightSummary,
-                    onInsightClick = onInsightClick,
-                    onOpenAllInsights = onOpenAllInsights
-                )
-            }
-        }
-
-        computed.dailySnapshot?.let { snap ->
-            item(key = "daily_snapshot") {
-                DailySnapshotCard(snap = snap)
-            }
-        }
-
-        item(key = "kpi_grid") {
-            OverviewKpiGrid(kpi = computed.kpi)
-        }
-
-        computed.pvm?.let { pvm ->
-            item(key = "pvm_card") {
-                PvmAnalysisCard(
-                    pvm = pvm,
-                    selectedDim = uiState.pvmDim,
-                    onDimChange = onPvmDimChange,
-                    onMoverClick = { moverName ->
-                        val dim = when (pvm.dim) {
-                            PvmDim.DIVISI -> FilterDimension.DIVISI
-                            PvmDim.SUBBRAND -> FilterDimension.SUBBRAND
-                            PvmDim.PRODUCT -> FilterDimension.PRODUK
-                        }
-                        onOpenEntityDetail(dim, moverName)
-                    }
-                )
-            }
-        }
-
-        computed.comparison?.let { comp ->
-            item(key = "comparison_card") {
-                ComparisonCard(
-                    comp = comp,
-                    onNavigateSalesman = { onNavigateTab(AppTab.SALESMAN) }
-                )
-            }
-        }
-
-        item(key = "trend_card") {
-            TrendSectionCard(
-                trend = computed.trend,
-                trendMetric = uiState.trendMetric,
-                trendMode = uiState.trendMode,
-                onTrendMetricChange = onTrendMetricChange,
-                onTrendModeChange = onTrendModeChange
+        // 1. Unified 5-Second Command Center Card (Metrics + 6 Critical Shortcuts + 5W/13W/LM + 4 1-Tap Actions)
+        item(key = "overview_unified_command_card") {
+            HomeUnifiedCommandCard(
+                title = "Ringkasan Operasional Hari Ini",
+                snapshot = commandSnapshot,
+                benchmark = computed.overviewBenchmark,
+                onJumpOutletDrop = onJumpOutletDrop,
+                onJumpOutletNotYet = onJumpOutletNotYet,
+                onJumpSalesmanCritical = onJumpSalesmanCritical,
+                onJumpProductFalling = onJumpProductFalling,
+                onJumpProductHighReturn = onJumpProductHighReturn,
+                onJumpInsights = onOpenAllInsights,
+                onShareWhatsApp = onShareHomeWhatsApp,
+                onOpenMorningBriefing = onOpenMorningBriefing,
+                onOpenEveningRecap = onOpenEveningRecap,
+                onOpenTargetSettings = onOpenTargetSettings,
+                onExportCsv = onExportCsv
             )
         }
 
-        item(key = "overview_npl_monthly_trend") {
-            NplMonthlyTrendCard(
-                evaluations = nplEvaluations,
-                onOpenNplSettings = onOpenNplSettings,
-                testTagPrefix = "overview_npl_trend",
-                showEmptyPrompt = true
-            )
-        }
-
-        item(key = "channel_card") {
-            BiSectionCard(
-                title = "Komposisi Channel",
-                subtitle = "Distribusi omset bersih per channel pelanggan"
-            ) {
-                ChannelDonutChart(
-                    slices = computed.channels,
-                    onSliceClick = { channel ->
-                        onOpenEntityDetail(FilterDimension.CHANNEL, channel)
-                    }
-                )
+        // 2. Collapsible Section: Snapshot Harian, KPI Rinci & Insight Bisnis
+        item(key = "overview_section_snapshot") {
+            val snapDate = computed.dailySnapshot?.let { M245Formatters.fmtDateId(it.refDate) }
+            val subtitle = buildString {
+                if (!snapDate.isNullOrBlank()) append("Update $snapDate · ")
+                append("Faktur ${M245Formatters.fmtInt(computed.kpi.invoices)} · IPT ${M245Formatters.fmtDec1(computed.kpi.avgIpt)}")
             }
-        }
-
-        item(key = "top_salesmen_card") {
-            BiSectionCard(
-                title = "Top 8 Salesman",
-                subtitle = "Klik nama salesman untuk melihat detail transaksi sepanjang masa",
-                headerAction = {
-                    TextButton(onClick = { onNavigateTab(AppTab.SALESMAN) }) {
-                        Text("Semua")
-                    }
-                }
+            CollapsibleHomeSectionCard(
+                icon = Icons.Default.Bolt,
+                title = "Snapshot Harian, KPI & Insight",
+                subtitle = subtitle,
+                badgeText = if (uiState.insightSummary.totalCount > 0) "${uiState.insightSummary.totalCount}" else null,
+                expanded = isSnapshotInsightExpanded,
+                onToggle = { isSnapshotInsightExpanded = !isSnapshotInsightExpanded },
+                testTag = "overview_section_snapshot_insight"
             ) {
-                RankedHorizontalBarList(
-                    items = computed.topSalesmen,
-                    barColor = MaterialTheme.colorScheme.primary,
-                    onItemClick = { item ->
-                        onOpenEntityDetail(FilterDimension.SALESMAN, item.key)
-                    }
-                )
-            }
-        }
-
-        item(key = "top_products_card") {
-            BiSectionCard(
-                title = "Top 8 Produk (SKU)",
-                subtitle = "Kontribusi SKU tertinggi berdasarkan omset bersih",
-                headerAction = {
-                    TextButton(onClick = { onNavigateTab(AppTab.PRODUK) }) {
-                        Text("Semua")
-                    }
-                }
-            ) {
-                RankedHorizontalBarList(
-                    items = computed.topProducts,
-                    barColor = bi.purple,
-                    onItemClick = { item ->
-                        onOpenEntityDetail(FilterDimension.PRODUK, item.key)
-                    }
-                )
-            }
-        }
-
-        item(key = "region_table_card") {
-            RegionSummaryCard(
-                regions = computed.regions,
-                onRegionClick = { kab ->
-                    onOpenEntityDetail(FilterDimension.KABUPATEN, kab)
-                }
-            )
-        }
-
-        item(key = "salesman_chart_card") {
-            BiSectionCard(
-                title = "Analisis Produktivitas Salesman",
-                subtitle = "Perbandingan EC, Omset, OA, IPT, dan Karton",
-                headerAction = {
-                    SegmentedSelector(
-                        options = SalesmanChartType.entries,
-                        selected = uiState.salesmanChartType,
-                        labelOf = { it.label },
-                        onSelect = onSalesmanChartTypeChange
+                if (uiState.insightSummary.totalCount > 0) {
+                    HomeInsightSummaryCard(
+                        insights = uiState.insights,
+                        summary = uiState.insightSummary,
+                        onInsightClick = onInsightClick,
+                        onOpenAllInsights = onOpenAllInsights
                     )
                 }
+                computed.dailySnapshot?.let { snap ->
+                    DailySnapshotCard(snap = snap)
+                }
+                OverviewKpiGrid(kpi = computed.kpi)
+            }
+        }
+
+        // 3. Collapsible Section: Analisis PVM & Perbandingan Periode
+        if (computed.pvm != null || computed.comparison != null) {
+            item(key = "overview_section_pvm_comp") {
+                val subtitle = computed.pvm?.let { pvm ->
+                    val prefix = if (pvm.totalChange >= 0.0) "+" else ""
+                    "Selisih Omset $prefix${M245Formatters.compactRp(pvm.totalChange, false)} · Price/Volume/Mix"
+                } ?: "Perbandingan performa antar periode aktif"
+                CollapsibleHomeSectionCard(
+                    icon = Icons.Default.CompareArrows,
+                    title = "Analisis PVM & Perbandingan Periode",
+                    subtitle = subtitle,
+                    expanded = isPvmComparisonExpanded,
+                    onToggle = { isPvmComparisonExpanded = !isPvmComparisonExpanded },
+                    testTag = "overview_section_pvm_comparison"
+                ) {
+                    computed.pvm?.let { pvm ->
+                        PvmAnalysisCard(
+                            pvm = pvm,
+                            selectedDim = uiState.pvmDim,
+                            onDimChange = onPvmDimChange,
+                            onMoverClick = { moverName ->
+                                val dim = when (pvm.dim) {
+                                    PvmDim.DIVISI -> FilterDimension.DIVISI
+                                    PvmDim.SUBBRAND -> FilterDimension.SUBBRAND
+                                    PvmDim.PRODUCT -> FilterDimension.PRODUK
+                                }
+                                onOpenEntityDetail(dim, moverName)
+                            }
+                        )
+                    }
+                    computed.comparison?.let { comp ->
+                        ComparisonCard(
+                            comp = comp,
+                            benchmark = computed.overviewBenchmark,
+                            onNavigateSalesman = { onNavigateTab(AppTab.SALESMAN) }
+                        )
+                    }
+                }
+            }
+        }
+
+        // 4. Collapsible Section: Grafik Tren Omset & NPL Bulanan
+        item(key = "overview_section_trends") {
+            val periodCount = computed.trend.points.size
+            CollapsibleHomeSectionCard(
+                icon = Icons.Default.ShowChart,
+                title = "Grafik Tren Omset & NPL Bulanan",
+                subtitle = "$periodCount titik periode · ${nplEvaluations.size} evaluasi NPL aktif",
+                expanded = isTrendsExpanded,
+                onToggle = { isTrendsExpanded = !isTrendsExpanded },
+                testTag = "overview_section_trends_npl"
             ) {
-                SalesmanProductivityChart(
-                    points = computed.salesmanScatter,
-                    chartType = uiState.salesmanChartType,
-                    onSelectSalesman = { name ->
-                        onOpenEntityDetail(FilterDimension.SALESMAN, name)
+                TrendSectionCard(
+                    trend = computed.trend,
+                    trendMetric = uiState.trendMetric,
+                    trendMode = uiState.trendMode,
+                    onTrendMetricChange = onTrendMetricChange,
+                    onTrendModeChange = onTrendModeChange
+                )
+                NplMonthlyTrendCard(
+                    evaluations = nplEvaluations,
+                    onOpenNplSettings = onOpenNplSettings,
+                    testTagPrefix = "overview_npl_trend",
+                    showEmptyPrompt = true
+                )
+            }
+        }
+
+        // 5. Collapsible Section: Komposisi Channel, Top Salesman, SKU & Wilayah
+        item(key = "overview_section_composition") {
+            val topSalesman = computed.topSalesmen.firstOrNull()?.label.orEmpty()
+            val topChannel = computed.channels.firstOrNull()?.label.orEmpty()
+            val subtitle = buildString {
+                if (topChannel.isNotBlank()) append("Channel #1: $topChannel")
+                if (topSalesman.isNotBlank()) {
+                    if (isNotEmpty()) append(" · ")
+                    append("Sales #1: $topSalesman")
+                }
+                if (isEmpty()) append("Distribusi channel, top salesman, SKU & wilayah")
+            }
+            CollapsibleHomeSectionCard(
+                icon = Icons.Default.PieChart,
+                title = "Channel, Top Salesman, SKU & Wilayah",
+                subtitle = subtitle,
+                expanded = isCompositionExpanded,
+                onToggle = { isCompositionExpanded = !isCompositionExpanded },
+                testTag = "overview_section_composition"
+            ) {
+                BiSectionCard(
+                    title = "Komposisi Channel",
+                    subtitle = "Distribusi omset bersih per channel pelanggan"
+                ) {
+                    ChannelDonutChart(
+                        slices = computed.channels,
+                        onSliceClick = { channel ->
+                            onOpenEntityDetail(FilterDimension.CHANNEL, channel)
+                        }
+                    )
+                }
+
+                BiSectionCard(
+                    title = "Top 8 Salesman",
+                    subtitle = "Klik nama salesman untuk melihat detail transaksi sepanjang masa",
+                    headerAction = {
+                        TextButton(onClick = { onNavigateTab(AppTab.SALESMAN) }) {
+                            Text("Semua")
+                        }
+                    }
+                ) {
+                    RankedHorizontalBarList(
+                        items = computed.topSalesmen,
+                        barColor = MaterialTheme.colorScheme.primary,
+                        onItemClick = { item ->
+                            onOpenEntityDetail(FilterDimension.SALESMAN, item.key)
+                        }
+                    )
+                }
+
+                BiSectionCard(
+                    title = "Top 8 Produk (SKU)",
+                    subtitle = "Kontribusi SKU tertinggi berdasarkan omset bersih",
+                    headerAction = {
+                        TextButton(onClick = { onNavigateTab(AppTab.PRODUK) }) {
+                            Text("Semua")
+                        }
+                    }
+                ) {
+                    RankedHorizontalBarList(
+                        items = computed.topProducts,
+                        barColor = bi.purple,
+                        onItemClick = { item ->
+                            onOpenEntityDetail(FilterDimension.PRODUK, item.key)
+                        }
+                    )
+                }
+
+                RegionSummaryCard(
+                    regions = computed.regions,
+                    onRegionClick = { kab ->
+                        onOpenEntityDetail(FilterDimension.KABUPATEN, kab)
                     }
                 )
+
+                BiSectionCard(
+                    title = "Analisis Produktivitas Salesman",
+                    subtitle = "Perbandingan EC, Omset, OA, IPT, dan Karton",
+                    headerAction = {
+                        SegmentedSelector(
+                            options = SalesmanChartType.entries,
+                            selected = uiState.salesmanChartType,
+                            labelOf = { it.label },
+                            onSelect = onSalesmanChartTypeChange
+                        )
+                    }
+                ) {
+                    SalesmanProductivityChart(
+                        points = computed.salesmanScatter,
+                        chartType = uiState.salesmanChartType,
+                        onSelectSalesman = { name ->
+                            onOpenEntityDetail(FilterDimension.SALESMAN, name)
+                        }
+                    )
+                }
             }
         }
     }
@@ -591,9 +679,11 @@ private fun PvmAnalysisCard(
     onMoverClick: (String) -> Unit
 ) {
     val bi = LocalBiColors.current
+    val curLabel = M245Formatters.formatPeriodNumberLabel(pvm.currentPeriode)
+    val prevLabel = M245Formatters.formatPeriodNumberLabel(pvm.prevPeriode)
     BiSectionCard(
         title = "Analisis PVM (Karton)",
-        subtitle = "Dekomposisi P${pvm.currentPeriode} vs P${pvm.prevPeriode} · Harga/Ktn, Qty Ktn & Mix",
+        subtitle = "Dekomposisi $curLabel vs $prevLabel · Harga/Ktn, Qty Ktn & Mix",
         headerAction = {
             SegmentedSelector(
                 options = PvmDim.entries,
@@ -735,11 +825,38 @@ private fun PvmEffectBox(
 @Composable
 private fun ComparisonCard(
     comp: ComparisonSummary,
+    benchmark: AggregateBenchmarkSummary,
     onNavigateSalesman: () -> Unit
 ) {
+    val activePeriodTitle = if (benchmark.isDateRangeMode) {
+        "Rentang Tanggal (${comp.currentWeeks} mgg)"
+    } else if (benchmark.activePeriodLabel != "—") {
+        "MTD ${benchmark.activePeriodLabel} (${comp.currentWeeks} mgg)"
+    } else {
+        "Periode Aktif (${comp.currentWeeks} mgg)"
+    }
+    val lmSuffix = comp.prevPeriode?.let { " (${M245Formatters.formatPeriodNumberLabel(it)})" }.orEmpty()
+    val subtitleText = buildString {
+        append("Acuan ${comp.anchorLabel}")
+        if (benchmark.scopeFilterSummary.isNotBlank()) {
+            append(" · ")
+            append(benchmark.scopeFilterSummary)
+        }
+    }
+    val w5Sub = if (benchmark.w5RangeLabel.isNotBlank()) {
+        "5 week sebelum periode aktif (${benchmark.w5RangeLabel})"
+    } else {
+        "5 week sebelum periode aktif"
+    }
+    val w13Sub = if (benchmark.w13RangeLabel.isNotBlank()) {
+        "13 week sebelum periode aktif (${benchmark.w13RangeLabel})"
+    } else {
+        "13 week sebelum periode aktif"
+    }
+
     BiSectionCard(
         title = "Agregat Perbandingan (5W · 13W · LM)",
-        subtitle = "Acuan LBP ${comp.anchorLabel} · Periode ini vs LM, Avg 5W & 13W",
+        subtitle = subtitleText,
         headerAction = {
             TextButton(onClick = onNavigateSalesman) {
                 Text("Rincian Tim")
@@ -748,13 +865,13 @@ private fun ComparisonCard(
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             ComparisonRowItem(
-                label = "Periode Ini (${comp.currentWeeks} mgg)",
+                label = activePeriodTitle,
                 value = M245Formatters.compactRp(comp.currentOmset),
                 subValue = "Avg ${M245Formatters.compactRp(comp.currentWeekly)} / mgg",
                 deltaPct = null
             )
             ComparisonRowItem(
-                label = "Bulan Lalu / LM${comp.prevPeriode?.let { " (P$it)" }.orEmpty()}",
+                label = "Bulan Lalu / LM$lmSuffix",
                 value = comp.lastMonth?.let { M245Formatters.compactRp(it) } ?: "—",
                 subValue = if (comp.lastMonthWeeks > 0) "${comp.lastMonthWeeks} minggu aktif di LBP" else "Data periode sebelumnya belum tersedia",
                 deltaPct = comp.deltaLmPct
@@ -762,13 +879,13 @@ private fun ComparisonCard(
             ComparisonRowItem(
                 label = if (comp.availableW5Count in 1..4) "Rata-rata 5W (${comp.availableW5Count}/5 mgg)" else "Rata-rata 5 Minggu (5W)",
                 value = comp.avg5w?.let { "${M245Formatters.compactRp(it)} /mgg" } ?: "—",
-                subValue = "Mingguan kini vs 5 week LBP sebelumnya",
+                subValue = w5Sub,
                 deltaPct = comp.delta5wPct
             )
             ComparisonRowItem(
                 label = if (comp.availableW13Count in 1..12) "Rata-rata 13W (${comp.availableW13Count}/13 mgg)" else "Rata-rata 13 Minggu (13W)",
                 value = comp.avg13w?.let { "${M245Formatters.compactRp(it)} /mgg" } ?: "—",
-                subValue = "Mingguan kini vs 13 week LBP sebelumnya",
+                subValue = w13Sub,
                 deltaPct = comp.delta13wPct
             )
         }

@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -27,11 +28,15 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FactCheck
 import androidx.compose.material.icons.filled.FilterAlt
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Tune
@@ -106,11 +111,8 @@ fun ActiveFilterBar(
     modifier: Modifier = Modifier
 ) {
     val bi = LocalBiColors.current
-    val isPartialMonths = allMonths.size > 1 &&
-        filterState.activeMonths.isNotEmpty() &&
-        filterState.activeMonths.size < allMonths.size
-    val localCount = currentLocalFilter?.activeCount ?: 0
-    val hasAny = filterState.activeFilterCount > 0 || localCount > 0 || isPartialMonths
+    val isDateRangeActive = filterState.fromDate.isNotBlank() || filterState.toDate.isNotBlank()
+    val hasAny = filterState.activeFilterCount > 0
     if (!hasAny) return
 
     Surface(
@@ -147,20 +149,34 @@ fun ActiveFilterBar(
                     )
                 }
 
-                if (isPartialMonths) {
-                    val monthSummary = if (filterState.activeMonths.size == 1) {
-                        filterState.activeMonths.first()
-                    } else {
-                        "${filterState.activeMonths.size}/${allMonths.size} bln"
-                    }
+                if (isDateRangeActive) {
+                    val rangeLabel = FilterStateCodec.formatDateRangeChip(
+                        filterState.fromDate,
+                        filterState.toDate
+                    )
                     ActiveFilterChipPill(
-                        label = "Periode: $monthSummary",
-                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                        borderColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.28f),
-                        onClick = onOpenMonthPicker,
-                        onRemove = null,
-                        testTag = "active_chip_months"
+                        label = "Tgl Lintas Periode: $rangeLabel",
+                        containerColor = bi.warningContainer,
+                        contentColor = bi.warning,
+                        borderColor = bi.warning.copy(alpha = 0.38f),
+                        onClick = onOpenGlobalFilter,
+                        onRemove = onClearDateRange,
+                        testTag = "active_chip_daterange"
+                    )
+                }
+
+                // Tampilkan Salesman paling depan jika aktif
+                val selectedSalesmen = filterState.selections[FilterDimension.SALESMAN]
+                if (!selectedSalesmen.isNullOrEmpty()) {
+                    val summary = FilterStateCodec.summarizeSelection(selectedSalesmen, maxFirstLen = 15)
+                    ActiveFilterChipPill(
+                        label = "Salesman: $summary",
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.primary,
+                        borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                        onClick = { onOpenGlobalDimension(FilterDimension.SALESMAN) },
+                        onRemove = { onRemoveGlobalDimension(FilterDimension.SALESMAN) },
+                        testTag = "active_chip_global_${FilterDimension.SALESMAN.key}"
                     )
                 }
 
@@ -191,23 +207,8 @@ fun ActiveFilterBar(
                     )
                 }
 
-                if (filterState.fromDate.isNotBlank() || filterState.toDate.isNotBlank()) {
-                    val rangeLabel = FilterStateCodec.formatDateRangeChip(
-                        filterState.fromDate,
-                        filterState.toDate
-                    )
-                    ActiveFilterChipPill(
-                        label = "Tgl: $rangeLabel",
-                        containerColor = MaterialTheme.colorScheme.primaryContainer,
-                        contentColor = MaterialTheme.colorScheme.primary,
-                        borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.30f),
-                        onClick = onOpenGlobalFilter,
-                        onRemove = onClearDateRange,
-                        testTag = "active_chip_daterange"
-                    )
-                }
-
                 for (dim in FilterDimension.entries) {
+                    if (dim == FilterDimension.SALESMAN || dim == FilterDimension.PERIODE || dim == FilterDimension.TANGGAL) continue
                     val selected = filterState.selections[dim]
                     if (selected.isNullOrEmpty()) continue
                     val summary = FilterStateCodec.summarizeSelection(selected, maxFirstLen = 13)
@@ -221,26 +222,9 @@ fun ActiveFilterBar(
                         testTag = "active_chip_global_${dim.key}"
                     )
                 }
-
-                if (currentScope != null && currentLocalFilter != null && !currentLocalFilter.isEmpty) {
-                    for (dim in FilterDimension.entries) {
-                        val selected = currentLocalFilter.selections[dim]
-                        if (selected.isNullOrEmpty()) continue
-                        val summary = FilterStateCodec.summarizeSelection(selected, maxFirstLen = 12)
-                        ActiveFilterChipPill(
-                            label = "${currentScope.label} · ${dim.label}: $summary",
-                            containerColor = bi.purpleContainer,
-                            contentColor = bi.purple,
-                            borderColor = bi.purple.copy(alpha = 0.32f),
-                            onClick = { onOpenLocalDimension(currentScope, dim) },
-                            onRemove = { onRemoveLocalDimension(currentScope, dim) },
-                            testTag = "active_chip_local_${currentScope.key}_${dim.key}"
-                        )
-                    }
-                }
             }
 
-            if (filterState.activeFilterCount > 0 || localCount > 0) {
+            if (filterState.activeFilterCount > 0) {
                 Surface(
                     color = bi.negativeContainer.copy(alpha = 0.72f),
                     shape = RoundedCornerShape(999.dp),
@@ -475,16 +459,198 @@ fun GlobalFilterBottomSheet(
             HorizontalDivider(color = bi.borderSubtle)
 
             // Scrollable Body
+            val selectedSalesmen = filterState.selections[FilterDimension.SALESMAN].orEmpty()
+            val salesmanOptionsCount = availableOptions[FilterDimension.SALESMAN]?.size ?: 0
+            val isDateRangeActive = filterState.fromDate.isNotBlank() || filterState.toDate.isNotBlank()
+            val advancedActiveCount = remember(filterState) {
+                var count = 0
+                if (filterState.fromDate.isNotBlank() || filterState.toDate.isNotBlank()) count++
+                count += filterState.selections.count { (dim, values) ->
+                    dim != FilterDimension.SALESMAN &&
+                        dim != FilterDimension.PERIODE &&
+                        dim != FilterDimension.TANGGAL &&
+                        values.isNotEmpty()
+                }
+                count
+            }
+            var showAdvanced by remember { mutableStateOf(false) }
+
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f, fill = false)
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 18.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                // 1. Saved Presets Section
+                // 1. PRIMARY: Salesman Front & Center
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "FILTER UTAMA · SALESMAN",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.6.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    val salesmanActive = selectedSalesmen.isNotEmpty()
+                    Surface(
+                        color = if (salesmanActive) {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerLow
+                        },
+                        shape = MaterialTheme.shapes.medium,
+                        border = BorderStroke(
+                            width = if (salesmanActive) 1.25.dp else 1.dp,
+                            color = if (salesmanActive) MaterialTheme.colorScheme.primary else bi.borderSubtle
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(MaterialTheme.shapes.medium)
+                            .clickable(enabled = salesmanOptionsCount > 0 || salesmanActive) {
+                                onOpenDimension(FilterDimension.SALESMAN)
+                            }
+                            .testTag("global_dim_chip_${FilterDimension.SALESMAN.key}")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 56.dp)
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Surface(
+                                color = if (salesmanActive) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHigh
+                                },
+                                shape = CircleShape,
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Default.Person,
+                                        contentDescription = "Pilih Salesman",
+                                        tint = if (salesmanActive) {
+                                            MaterialTheme.colorScheme.onPrimary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (salesmanActive) {
+                                        FilterStateCodec.summarizeSelection(selectedSalesmen, maxFirstLen = 24)
+                                    } else {
+                                        "Semua Salesman"
+                                    },
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (salesmanActive) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = if (salesmanActive) {
+                                        "${selectedSalesmen.size} salesman dipilih · ketuk untuk ubah"
+                                    } else {
+                                        "$salesmanOptionsCount salesman tersedia · ketuk untuk pilih"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (salesmanActive) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .clip(CircleShape)
+                                        .clickable { onRemoveDimension(FilterDimension.SALESMAN) }
+                                        .testTag("global_salesman_clear_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Hapus filter Salesman",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.ChevronRight,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 2. Search & Transaction Type
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "PENCARIAN & JENIS TRANSAKSI",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.6.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = filterState.query,
+                        onValueChange = onQueryChange,
+                        placeholder = {
+                            Text(
+                                text = "Cari outlet, rayon, produk, faktur, salesman…",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.Search,
+                                contentDescription = "Cari",
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        trailingIcon = {
+                            if (filterState.query.isNotEmpty()) {
+                                IconButton(onClick = { onQueryChange("") }) {
+                                    Icon(
+                                        imageVector = Icons.Default.Clear,
+                                        contentDescription = "Hapus pencarian",
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("global_search_input")
+                    )
+
+                    SegmentedSelector(
+                        options = TransTypeFilter.entries,
+                        selected = filterState.transType,
+                        labelOf = { it.label },
+                        onSelect = onTransTypeChange
+                    )
+                }
+
+                // 3. Compact Saved Presets (inline bar; chips only shown when saved presets exist)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -501,7 +667,7 @@ fun GlobalFilterBottomSheet(
                                 modifier = Modifier.size(15.dp)
                             )
                             Text(
-                                text = "PRESET TERSIMPAN",
+                                text = if (presets.isEmpty()) "PRESET CEPAT" else "PRESET TERSIMPAN (${presets.size})",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
                                 letterSpacing = 0.6.sp,
@@ -537,32 +703,7 @@ fun GlobalFilterBottomSheet(
                         }
                     }
 
-                    if (presets.isEmpty()) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            shape = MaterialTheme.shapes.medium,
-                            border = BorderStroke(1.dp, bi.borderSubtle),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.BookmarkBorder,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Text(
-                                    text = "Belum ada preset favorit. Atur filter di bawah lalu ketuk \"Simpan Saat Ini\" untuk akses 1 ketuk.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    } else {
+                    if (presets.isNotEmpty()) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -585,8 +726,8 @@ fun GlobalFilterBottomSheet(
                                 ) {
                                     Row(
                                         modifier = Modifier
-                                            .heightIn(min = 40.dp)
-                                            .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                                            .heightIn(min = 38.dp)
+                                            .padding(start = 11.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
@@ -636,320 +777,346 @@ fun GlobalFilterBottomSheet(
                     }
                 }
 
-                // 2. Search & Transaction Type
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "PENCARIAN & JENIS TRANSAKSI",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.6.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    OutlinedTextField(
-                        value = filterState.query,
-                        onValueChange = onQueryChange,
-                        placeholder = {
-                            Text(
-                                text = "Cari outlet, rayon, produk, faktur, salesman…",
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                        },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Default.Search,
-                                contentDescription = "Cari",
-                                modifier = Modifier.size(18.dp)
-                            )
-                        },
-                        trailingIcon = {
-                            if (filterState.query.isNotEmpty()) {
-                                IconButton(onClick = { onQueryChange("") }) {
-                                    Icon(
-                                        imageVector = Icons.Default.Clear,
-                                        contentDescription = "Hapus pencarian",
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                            }
-                        },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("global_search_input")
-                    )
-
-                    SegmentedSelector(
-                        options = TransTypeFilter.entries,
-                        selected = filterState.transType,
-                        labelOf = { it.label },
-                        onSelect = onTransTypeChange
-                    )
-                }
-
-                // 3. Date Range & Calendar Picker
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+                // 4. Collapsible "Filter Lanjutan" Accordion (Cross-Period Date Range + Secondary Dimensions)
+                Surface(
+                    color = if (advancedActiveCount > 0) {
+                        MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.35f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerLow
+                    },
+                    shape = MaterialTheme.shapes.medium,
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (advancedActiveCount > 0) {
+                            MaterialTheme.colorScheme.secondary.copy(alpha = 0.4f)
+                        } else {
+                            bi.borderSubtle
+                        }
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
                         Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.DateRange,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Text(
-                                text = "RENTANG TANGGAL & KALENDER",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 0.6.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        if (filterState.fromDate.isNotBlank() || filterState.toDate.isNotBlank()) {
-                            Text(
-                                text = "Hapus Tanggal",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = bi.negative,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .clickable { onDateRangeChange("", "") }
-                                    .padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        QuickDateRangePreset.entries.forEach { preset ->
-                            val selected = activeQuickDate == preset
-                            FilterChip(
-                                selected = selected,
-                                onClick = { onApplyQuickDateRange(preset) },
-                                label = {
-                                    Text(
-                                        text = preset.label,
-                                        style = MaterialTheme.typography.labelSmall
-                                    )
-                                },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                    selectedLabelColor = MaterialTheme.colorScheme.primary
-                                ),
-                                modifier = Modifier.testTag("quick_date_${preset.name.lowercase()}")
-                            )
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        DatePickerTriggerCard(
-                            label = "Dari Tanggal",
-                            isoDate = filterState.fromDate,
-                            onClick = { datePickerTarget = "FROM" },
-                            onClear = if (filterState.fromDate.isNotBlank()) {
-                                { onDateRangeChange("", filterState.toDate) }
-                            } else null,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("date_picker_from_card")
-                        )
-                        DatePickerTriggerCard(
-                            label = "Sampai Tanggal",
-                            isoDate = filterState.toDate,
-                            onClick = { datePickerTarget = "TO" },
-                            onClear = if (filterState.toDate.isNotBlank()) {
-                                { onDateRangeChange(filterState.fromDate, "") }
-                            } else null,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("date_picker_to_card")
-                        )
-                    }
-                }
-
-                // 4. Grouped Dimensions
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.FilterAlt,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Text(
-                            text = "DIMENSI FILTER GLOBAL",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 0.6.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-
-                    if (rayonAuditReport.totalTxCount > 0 || rayonAuditReport.totalMasterCount > 0) {
-                        val hasFindings = rayonAuditReport.totalFindingsBadgeCount > 0
-                        val badgeColor = when {
-                            rayonAuditReport.healthScorePct >= 95.0 && !hasFindings -> bi.positive
-                            rayonAuditReport.healthScorePct >= 80.0 -> bi.warning
-                            else -> bi.negative
-                        }
-                        val badgeBg = when {
-                            rayonAuditReport.healthScorePct >= 95.0 && !hasFindings -> bi.positiveContainer
-                            rayonAuditReport.healthScorePct >= 80.0 -> bi.warningContainer
-                            else -> bi.negativeContainer
-                        }
-                        Surface(
-                            color = badgeBg.copy(alpha = 0.55f),
-                            shape = MaterialTheme.shapes.medium,
-                            border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.35f)),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(MaterialTheme.shapes.medium)
-                                .clickable { onOpenRayonAudit() }
-                                .testTag("open_rayon_audit_from_filter")
+                                .heightIn(min = 52.dp)
+                                .clickable { showAdvanced = !showAdvanced }
+                                .padding(horizontal = 14.dp, vertical = 10.dp)
+                                .testTag("global_filter_advanced_toggle"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.FactCheck,
-                                    contentDescription = null,
-                                    tint = badgeColor,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "Audit Rayon · ${rayonAuditReport.canonicalRayonCount} Rayon · Skor ${M245Formatters.pct(rayonAuditReport.healthScorePct)}",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    val detailText = buildString {
-                                        if (rayonAuditReport.totalFallbackCount > 0) {
-                                            append("${rayonAuditReport.totalFallbackCount} fallback otomatis")
-                                        }
-                                        if (rayonAuditReport.totalFindingsBadgeCount > 0) {
-                                            if (isNotEmpty()) append(" · ")
-                                            append("${rayonAuditReport.totalFindingsBadgeCount} temuan")
-                                        }
-                                        if (isEmpty()) {
-                                            append("Semua transaksi & outlet sudah konsisten")
-                                        }
-                                    }
-                                    Text(
-                                        text = detailText,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                Surface(
-                                    color = MaterialTheme.colorScheme.surface,
-                                    shape = RoundedCornerShape(999.dp),
-                                    border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.45f))
+                            Icon(
+                                imageVector = Icons.Default.FilterAlt,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     Text(
-                                        text = "Audit",
-                                        style = MaterialTheme.typography.labelSmall,
+                                        text = "Filter Lanjutan",
+                                        style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.Bold,
-                                        color = badgeColor,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                        color = MaterialTheme.colorScheme.onSurface
                                     )
+                                    if (advancedActiveCount > 0) {
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.primary,
+                                            shape = CircleShape
+                                        ) {
+                                            Text(
+                                                text = "$advancedActiveCount aktif",
+                                                fontFamily = JetBrainsMono,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onPrimary,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
                                 }
+                                Text(
+                                    text = "Rentang Tanggal Lintas Periode, Rayon, Divisi, Produk, Channel & lainnya",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
+                            Icon(
+                                imageVector = if (showAdvanced) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                contentDescription = if (showAdvanced) "Tutup Filter Lanjutan" else "Buka Filter Lanjutan",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
-                    }
 
-                    FilterDimensionGroup.entries.forEach { group ->
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            shape = MaterialTheme.shapes.medium,
-                            border = BorderStroke(1.dp, bi.borderSubtle),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
+                        AnimatedVisibility(visible = showAdvanced) {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    .padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                Text(
-                                    text = group.title,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    group.dimensions.forEach { dim ->
-                                        val optionsCount = availableOptions[dim]?.size ?: 0
-                                        val selectedSet = filterState.selections[dim].orEmpty()
-                                        val isActive = selectedSet.isNotEmpty()
-                                        val labelText = if (isActive) {
-                                            "${dim.label}: ${FilterStateCodec.summarizeSelection(selectedSet, 12)}"
-                                        } else {
-                                            dim.label
+                                HorizontalDivider(color = bi.borderSubtle)
+
+                                // 4a. Cross-Period Date Range (for NPL / Programs spanning periods)
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.DateRange,
+                                                contentDescription = null,
+                                                tint = if (isDateRangeActive) bi.warning else MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                            Text(
+                                                text = "RENTANG TANGGAL LINTAS PERIODE",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                letterSpacing = 0.5.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
                                         }
-                                        FilterChip(
-                                            selected = isActive,
-                                            onClick = { onOpenDimension(dim) },
-                                            enabled = optionsCount > 0 || isActive,
-                                            label = {
+                                        if (isDateRangeActive) {
+                                            Text(
+                                                text = "Hapus Tanggal",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = bi.negative,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .clickable { onDateRangeChange("", "") }
+                                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+
+                                    Text(
+                                        text = "Untuk pantau NPL atau program lintas periode. Saat aktif, Bar Periode di atas tidak membatasi rentang tanggal ini.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        QuickDateRangePreset.entries.forEach { preset ->
+                                            val selected = activeQuickDate == preset
+                                            FilterChip(
+                                                selected = selected,
+                                                onClick = { onApplyQuickDateRange(preset) },
+                                                label = {
+                                                    Text(
+                                                        text = preset.label,
+                                                        style = MaterialTheme.typography.labelSmall
+                                                    )
+                                                },
+                                                colors = FilterChipDefaults.filterChipColors(
+                                                    selectedContainerColor = bi.warningContainer,
+                                                    selectedLabelColor = bi.warning
+                                                ),
+                                                modifier = Modifier.testTag("quick_date_${preset.name.lowercase()}")
+                                            )
+                                        }
+                                    }
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        DatePickerTriggerCard(
+                                            label = "Dari Tanggal",
+                                            isoDate = filterState.fromDate,
+                                            onClick = { datePickerTarget = "FROM" },
+                                            onClear = if (filterState.fromDate.isNotBlank()) {
+                                                { onDateRangeChange("", filterState.toDate) }
+                                            } else null,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("date_picker_from_card")
+                                        )
+                                        DatePickerTriggerCard(
+                                            label = "Sampai Tanggal",
+                                            isoDate = filterState.toDate,
+                                            onClick = { datePickerTarget = "TO" },
+                                            onClear = if (filterState.toDate.isNotBlank()) {
+                                                { onDateRangeChange(filterState.fromDate, "") }
+                                            } else null,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("date_picker_to_card")
+                                        )
+                                    }
+                                }
+
+                                // 4b. Rayon Audit compact banner
+                                if (rayonAuditReport.totalTxCount > 0 || rayonAuditReport.totalMasterCount > 0) {
+                                    val hasFindings = rayonAuditReport.totalFindingsBadgeCount > 0
+                                    val badgeColor = when {
+                                        rayonAuditReport.healthScorePct >= 95.0 && !hasFindings -> bi.positive
+                                        rayonAuditReport.healthScorePct >= 80.0 -> bi.warning
+                                        else -> bi.negative
+                                    }
+                                    val badgeBg = when {
+                                        rayonAuditReport.healthScorePct >= 95.0 && !hasFindings -> bi.positiveContainer
+                                        rayonAuditReport.healthScorePct >= 80.0 -> bi.warningContainer
+                                        else -> bi.negativeContainer
+                                    }
+                                    Surface(
+                                        color = badgeBg.copy(alpha = 0.55f),
+                                        shape = MaterialTheme.shapes.medium,
+                                        border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.35f)),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(MaterialTheme.shapes.medium)
+                                            .clickable { onOpenRayonAudit() }
+                                            .testTag("open_rayon_audit_from_filter")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.FactCheck,
+                                                contentDescription = null,
+                                                tint = badgeColor,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Column(modifier = Modifier.weight(1f)) {
                                                 Text(
-                                                    text = labelText,
-                                                    style = MaterialTheme.typography.labelSmall,
+                                                    text = "Audit Rayon · ${rayonAuditReport.canonicalRayonCount} Rayon · Skor ${M245Formatters.pct(rayonAuditReport.healthScorePct)}",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.onSurface,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis
                                                 )
-                                            },
-                                            trailingIcon = if (isActive) {
-                                                {
-                                                    Box(
-                                                        contentAlignment = Alignment.Center,
-                                                        modifier = Modifier
-                                                            .size(20.dp)
-                                                            .clip(CircleShape)
-                                                            .clickable { onRemoveDimension(dim) }
-                                                    ) {
-                                                        Icon(
-                                                            imageVector = Icons.Default.Close,
-                                                            contentDescription = "Hapus ${dim.label}",
-                                                            modifier = Modifier.size(13.dp)
-                                                        )
+                                                val detailText = buildString {
+                                                    if (rayonAuditReport.totalFallbackCount > 0) {
+                                                        append("${rayonAuditReport.totalFallbackCount} fallback otomatis")
+                                                    }
+                                                    if (rayonAuditReport.totalFindingsBadgeCount > 0) {
+                                                        if (isNotEmpty()) append(" · ")
+                                                        append("${rayonAuditReport.totalFindingsBadgeCount} temuan")
+                                                    }
+                                                    if (isEmpty()) {
+                                                        append("Semua transaksi & outlet sudah konsisten")
                                                     }
                                                 }
-                                            } else null,
-                                            colors = FilterChipDefaults.filterChipColors(
-                                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                                selectedLabelColor = MaterialTheme.colorScheme.primary,
-                                                selectedTrailingIconColor = MaterialTheme.colorScheme.primary
-                                            ),
-                                            modifier = Modifier.testTag("global_dim_chip_${dim.key}")
-                                        )
+                                                Text(
+                                                    text = detailText,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            Surface(
+                                                color = MaterialTheme.colorScheme.surface,
+                                                shape = RoundedCornerShape(999.dp),
+                                                border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.45f))
+                                            ) {
+                                                Text(
+                                                    text = "Audit",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = badgeColor,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // 4c. Secondary Dimension Groups
+                                FilterDimensionGroup.entries.forEach { group ->
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.surface,
+                                        shape = MaterialTheme.shapes.medium,
+                                        border = BorderStroke(1.dp, bi.borderSubtle),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Text(
+                                                text = group.title,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                            FlowRow(
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                group.dimensions.forEach { dim ->
+                                                    val optionsCount = availableOptions[dim]?.size ?: 0
+                                                    val selectedSet = filterState.selections[dim].orEmpty()
+                                                    val isActive = selectedSet.isNotEmpty()
+                                                    val labelText = if (isActive) {
+                                                        "${dim.label}: ${FilterStateCodec.summarizeSelection(selectedSet, 12)}"
+                                                    } else {
+                                                        dim.label
+                                                    }
+                                                    FilterChip(
+                                                        selected = isActive,
+                                                        onClick = { onOpenDimension(dim) },
+                                                        enabled = optionsCount > 0 || isActive,
+                                                        label = {
+                                                            Text(
+                                                                text = labelText,
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                        },
+                                                        trailingIcon = if (isActive) {
+                                                            {
+                                                                Box(
+                                                                    contentAlignment = Alignment.Center,
+                                                                    modifier = Modifier
+                                                                        .size(20.dp)
+                                                                        .clip(CircleShape)
+                                                                        .clickable { onRemoveDimension(dim) }
+                                                                ) {
+                                                                    Icon(
+                                                                        imageVector = Icons.Default.Close,
+                                                                        contentDescription = "Hapus ${dim.label}",
+                                                                        modifier = Modifier.size(13.dp)
+                                                                    )
+                                                                }
+                                                            }
+                                                        } else null,
+                                                        colors = FilterChipDefaults.filterChipColors(
+                                                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                                            selectedLabelColor = MaterialTheme.colorScheme.primary,
+                                                            selectedTrailingIconColor = MaterialTheme.colorScheme.primary
+                                                        ),
+                                                        modifier = Modifier.testTag("global_dim_chip_${dim.key}")
+                                                    )
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }

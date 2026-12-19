@@ -284,9 +284,9 @@ object M245Parser {
             val product = cell("product").ifBlank { "(tanpa nama)" }
             val pcode = cell("pcode").ifBlank { product }
             val periodeRaw = cell("periode")
-            val periode = com.example.domain.M245Formatters.normalizeFiscalPeriod(periodeRaw).ifBlank { dayIso.take(7) }
+            val periode = com.example.domain.M245Formatters.normalizeFiscalPeriod(periodeRaw)
             val weekRaw = cell("week")
-            val week = weekRaw.ifBlank { computeIsoWeekLabel(dayIso) }
+            val week = M245ValueParser.normalizeWeekColumn(weekRaw)
 
             if (periode.isNotEmpty()) months.add(periode)
 
@@ -431,7 +431,7 @@ object M245Parser {
                     fileName = fileName,
                     day = day,
                     periode = periode,
-                    week = o.optString("week", ""),
+                    week = M245ValueParser.normalizeWeekColumn(o.optString("week", "")),
                     invoice = o.optString("invoice", "-"),
                     tt = o.optString("tt", "F"),
                     salesman = o.optString("salesman", "—"),
@@ -503,7 +503,6 @@ object M245Parser {
         )
     }
 
-    private fun computeIsoWeekLabel(dayIso: String): String = M245ValueParser.isoWeekLabel(dayIso)
 
     /**
      * Memory-bounded streaming parser for large CSV/TSV/TXT LBP & DMP files (100MB - 500MB+).
@@ -742,9 +741,9 @@ object M245Parser {
                     val product = intern(cell("product").ifBlank { "(tanpa nama)" })
                     val pcode = intern(cell("pcode").ifBlank { product })
                     val periode = intern(
-                        com.example.domain.M245Formatters.normalizeFiscalPeriod(cell("periode")).ifBlank { dayIso.take(7) }
+                        com.example.domain.M245Formatters.normalizeFiscalPeriod(cell("periode"))
                     )
-                    val week = intern(cell("week").ifBlank { computeIsoWeekLabel(dayIso) })
+                    val week = intern(M245ValueParser.normalizeWeekColumn(cell("week")))
 
                     if (periode.isNotEmpty()) months.add(periode)
 

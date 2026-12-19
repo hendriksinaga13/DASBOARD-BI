@@ -65,55 +65,31 @@ object M245CanonicalMath {
     fun canonicalOutletKey(r: TransactionEntity): String = canonicalOutletKey(r.outletNo, r.outlet)
 
     /**
-     * Resolves a period label into a sortable `yyyyMM` integer.
-     * Supports `YYYY-MM`, `YYYYMM`, `MM-YYYY`, `P11`, `11` (year taken from [dayIso] when given).
-     * Returns null when it cannot be resolved.
+     * Resolves a period label strictly into pure fiscal period integer `1..12`.
+     * Period 0, blank, or invalid values return null. Never derives a period from calendar/ISO dates.
      */
     fun periodKey(periode: String?, dayIso: String? = null): Int? {
-        val p = periode?.trim().orEmpty()
-        if (p.isNotEmpty()) {
-            ymRegex.matchEntire(p)?.let { m ->
-                val y = m.groupValues[1].toInt(); val mo = m.groupValues[2].toInt()
-                if (mo in 1..12) return y * 100 + mo
-            }
-            myRegex.matchEntire(p)?.let { m ->
-                val mo = m.groupValues[1].toInt(); val y = m.groupValues[2].toInt()
-                if (mo in 1..12) return y * 100 + mo
-            }
-            val nums = digitsRegex.findAll(p).map { it.value }.toList()
-            if (nums.size == 1 && nums[0].length <= 2) {
-                val mo = nums[0].toInt()
-                val y = dayIso?.take(4)?.toIntOrNull()
-                if (mo in 1..12 && y != null) return y * 100 + mo
-                if (mo in 1..12) return mo
-            }
-        }
-        val d = dayIso?.trim().orEmpty()
-        if (d.length >= 7) {
-            val y = d.take(4).toIntOrNull(); val mo = d.substring(5, 7).toIntOrNull()
-            if (y != null && mo != null && mo in 1..12) return y * 100 + mo
-        }
-        return null
-    }
-
-    /** Resolves a week label (`W5`, `2025-W05`, `Week 5`) into sortable `yyyyWW` (or `WW` without year). */
-    fun weekKey(week: String?, dayIso: String? = null): Int? {
-        val w = week?.trim().orEmpty()
-        if (w.isEmpty()) return null
-        weekRegex.find(w)?.let { m ->
-            val wk = m.groupValues[2].toIntOrNull() ?: return null
-            val y = m.groupValues[1].toIntOrNull() ?: dayIso?.take(4)?.toIntOrNull()
-            return if (y != null) y * 100 + wk else wk
-        }
-        val n = digitsRegex.find(w)?.value?.toIntOrNull() ?: return null
-        val y = dayIso?.take(4)?.toIntOrNull()
-        return if (y != null && n in 1..53) y * 100 + n else n
+        return M245Formatters.extractFiscalPeriodNumber(periode)
     }
 
     /**
-     * Symmetric comparator for period / week labels. Both sides are resolved with the same
-     * rules, so `compare(a, b) == -compare(b, a)` always holds (the previous implementation
-     * only inspected the left argument).
+     * Resolves a week label (`1`, `1.0`, `W5`, `Week 5`) strictly into pure week integer `1..53`.
+     * Week 0, blank, or invalid values return null. Never computes ISO weeks from dates.
+     */
+    fun weekKey(week: String?, dayIso: String? = null): Int? {
+        val w = week?.trim().orEmpty()
+        if (w.isEmpty() || w == "-" || w == "—") return null
+        weekRegex.find(w)?.let { m ->
+            val wk = m.groupValues[2].toIntOrNull() ?: return null
+            return if (wk in 1..53) wk else null
+        }
+        val cleanNum = w.replace(',', '.').substringBefore('.')
+        val n = digitsRegex.find(cleanNum)?.value?.toIntOrNull() ?: return null
+        return if (n in 1..53) n else null
+    }
+
+    /**
+     * Symmetric comparator for period (`1..12`) / week (`1..53`) labels.
      */
     fun comparePeriodLabels(a: String, b: String): Int {
         val ka = periodKey(a) ?: weekKey(a)

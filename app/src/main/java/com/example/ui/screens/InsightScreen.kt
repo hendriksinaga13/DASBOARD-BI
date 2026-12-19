@@ -1,11 +1,18 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -14,6 +21,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -29,12 +37,14 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CheckCircleOutline
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.PendingActions
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -43,10 +53,11 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -54,22 +65,25 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.R
 import com.example.domain.BusinessInsightItem
 import com.example.domain.InsightActionStatus
 import com.example.domain.InsightCategory
 import com.example.domain.InsightSeverity
 import com.example.domain.InsightStatusFilter
 import com.example.domain.InsightSummary
-import com.example.ui.components.BiKpiCard
-import com.example.ui.components.KpiAccent
+import com.example.ui.components.InsightListHeaderBar
+import com.example.ui.components.InsightUnifiedIndicatorCard
 import com.example.ui.components.LazyLoadMoreFooter
+import com.example.ui.components.QuickInsightActivityDialog
 import com.example.ui.components.insightSeverityColors
 import com.example.ui.components.rememberAutoInfiniteScroll
 import com.example.ui.theme.JetBrainsMono
@@ -83,15 +97,31 @@ fun InsightScreen(
     summary: InsightSummary,
     hasSourceData: Boolean,
     onInsightClick: (BusinessInsightItem) -> Unit,
-    onQuickToggleDone: (BusinessInsightItem) -> Unit,
+    onQuickToggleDone: (BusinessInsightItem) -> Unit = {},
+    onQuickCycleStatus: (BusinessInsightItem) -> Unit = onQuickToggleDone,
+    onShareSingleWhatsApp: (BusinessInsightItem) -> Unit = {},
+    onSaveQuickInsightActivity: (BusinessInsightItem, String, Boolean) -> Unit = { _, _, _ -> },
     onJumpToTarget: (BusinessInsightItem) -> Unit,
     onShareBriefingWhatsApp: (List<BusinessInsightItem>) -> Unit,
     onExportCsv: (List<BusinessInsightItem>) -> Unit,
-    onNavigateData: () -> Unit
+    onNavigateData: () -> Unit,
+    selectedInsightKeys: Set<String> = emptySet(),
+    onStartInsightSelection: (String) -> Unit = {},
+    onToggleInsightSelection: (String) -> Unit = {},
+    onClearInsightSelection: () -> Unit = {},
+    onFilteredInsightsChange: (List<BusinessInsightItem>) -> Unit = {}
 ) {
+    val bi = LocalBiColors.current
     var selectedCategory by remember { mutableStateOf<InsightCategory?>(null) }
     var statusFilter by remember { mutableStateOf(InsightStatusFilter.ACTIVE) }
     var searchQuery by remember { mutableStateOf("") }
+    var showFilterPanel by remember { mutableStateOf(false) }
+    var quickActivityInsight by remember { mutableStateOf<BusinessInsightItem?>(null) }
+
+    val isSelectionMode = selectedInsightKeys.isNotEmpty()
+    BackHandler(enabled = isSelectionMode) {
+        onClearInsightSelection()
+    }
 
     val filteredInsights = remember(insights, selectedCategory, statusFilter, searchQuery) {
         val term = searchQuery.trim().lowercase(Locale.ROOT)
@@ -100,6 +130,8 @@ fun InsightScreen(
             val matchStatus = when (statusFilter) {
                 InsightStatusFilter.ACTIVE -> item.isActive
                 InsightStatusFilter.CRITICAL -> item.isActive && item.severity == InsightSeverity.KRITIS
+                InsightStatusFilter.WARNING -> item.isActive && item.severity == InsightSeverity.PERHATIAN
+                InsightStatusFilter.OPPORTUNITY -> item.isActive && item.severity == InsightSeverity.PELUANG
                 InsightStatusFilter.IN_PROGRESS -> item.status == InsightActionStatus.IN_PROGRESS
                 InsightStatusFilter.DONE -> item.status == InsightActionStatus.DONE
                 InsightStatusFilter.ALL -> true
@@ -115,6 +147,24 @@ fun InsightScreen(
         }
     }
 
+    LaunchedEffect(filteredInsights) {
+        onFilteredInsightsChange(filteredInsights)
+    }
+
+    val activeFilterCount = remember(selectedCategory, statusFilter, searchQuery) {
+        var c = 0
+        if (statusFilter != InsightStatusFilter.ACTIVE) c++
+        if (selectedCategory != null) c++
+        if (searchQuery.isNotBlank()) c++
+        c
+    }
+
+    val activeFilterLabel = remember(selectedCategory, statusFilter) {
+        val parts = mutableListOf(statusFilter.label)
+        selectedCategory?.let { parts.add(it.label) }
+        parts.joinToString(" · ")
+    }
+
     val listState = rememberLazyListState()
     val paging = rememberAutoInfiniteScroll(
         listState = listState,
@@ -128,7 +178,9 @@ fun InsightScreen(
     }
 
     Box(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background),
         contentAlignment = Alignment.TopCenter
     ) {
         LazyColumn(
@@ -138,214 +190,253 @@ fun InsightScreen(
                 .widthIn(max = 860.dp)
                 .testTag("insight_screen_list"),
             contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 104.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Header & Export Actions
-            item {
-                InsightSurfaceCard {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier.size(44.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Default.AutoAwesome,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(22.dp)
-                                    )
-                                }
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = stringResource(R.string.insight_screen_title),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = "Analisis 100% offline lintas Penjualan, Outlet, Sales, SKU & Kompetitor",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Button(
-                                onClick = { onShareBriefingWhatsApp(filteredInsights.ifEmpty { insights }) },
-                                enabled = insights.isNotEmpty(),
-                                shape = RoundedCornerShape(12.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp),
-                                modifier = Modifier
-                                    .weight(1.3f)
-                                    .height(48.dp)
-                                    .testTag("insight_share_briefing_wa_button")
-                            ) {
-                                Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Briefing WA", maxLines = 1, fontSize = 12.5.sp)
-                            }
-                            OutlinedButton(
-                                onClick = { onExportCsv(filteredInsights.ifEmpty { insights }) },
-                                enabled = insights.isNotEmpty(),
-                                shape = RoundedCornerShape(12.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp)
-                                    .testTag("insight_export_csv_button")
-                            ) {
-                                Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Ekspor CSV", maxLines = 1, fontSize = 12.5.sp)
-                            }
-                        }
+            // 1. Unified Clickable Insight Indicator Card
+            item(key = "insight_unified_indicator") {
+                InsightUnifiedIndicatorCard(
+                    summary = summary,
+                    activeStatusFilter = statusFilter,
+                    activeCategory = selectedCategory,
+                    onSelectStatusFilter = { statusFilter = it },
+                    onSelectCategory = { selectedCategory = it },
+                    onReset = {
+                        statusFilter = InsightStatusFilter.ACTIVE
+                        selectedCategory = null
+                        searchQuery = ""
                     }
-                }
+                )
             }
 
-            // 4 KPI Summary Cards (2x2)
-            item {
+            // 2. Compact White Search Bar + Collapsible Filter & Action Panel
+            item(key = "insight_search_and_filter") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        BiKpiCard(
-                            label = "Temuan Aktif",
-                            value = "${summary.activeCount}",
-                            subtitle = "dari ${summary.totalCount} total analisa",
-                            accent = KpiAccent.BRAND,
-                            modifier = Modifier.weight(1f)
-                        )
-                        BiKpiCard(
-                            label = "Prioritas Kritis",
-                            value = "${summary.criticalCount}",
-                            subtitle = "${summary.warningCount} perlu perhatian",
-                            accent = KpiAccent.NEGATIVE,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        BiKpiCard(
-                            label = "Peluang Tumbuh",
-                            value = "${summary.opportunityCount}",
-                            subtitle = "Momentum & top growth",
-                            accent = KpiAccent.POSITIVE,
-                            modifier = Modifier.weight(1f)
-                        )
-                        BiKpiCard(
-                            label = "Selesai Ditindak",
-                            value = "${summary.doneCount}",
-                            subtitle = "${summary.inProgressCount} sedang diproses",
-                            accent = KpiAccent.INFO,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-            }
-
-            // Search, Category & Status Filters
-            item {
-                InsightSurfaceCard {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         OutlinedTextField(
                             value = searchQuery,
                             onValueChange = { searchQuery = it },
-                            placeholder = { Text("Cari outlet, salesman, SKU, kompetitor, atau catatan…") },
-                            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                            placeholder = {
+                                Text(
+                                    text = "Cari temuan, outlet, sales, SKU…",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.Search,
+                                    contentDescription = "Cari insight",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
                             trailingIcon = {
                                 if (searchQuery.isNotBlank()) {
-                                    IconButton(onClick = { searchQuery = "" }) {
-                                        Icon(Icons.Default.Close, contentDescription = "Hapus pencarian", modifier = Modifier.size(18.dp))
+                                    IconButton(
+                                        onClick = { searchQuery = "" },
+                                        modifier = Modifier.size(48.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Close,
+                                            contentDescription = "Hapus pencarian",
+                                            modifier = Modifier.size(18.dp)
+                                        )
                                     }
                                 }
                             },
                             singleLine = true,
                             shape = RoundedCornerShape(14.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = MaterialTheme.colorScheme.surface,
+                                unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                                focusedBorderColor = MaterialTheme.colorScheme.primary,
+                                unfocusedBorderColor = bi.borderSubtle
+                            ),
                             modifier = Modifier
-                                .fillMaxWidth()
+                                .weight(1f)
                                 .testTag("insight_search_input")
                         )
 
-                        // Status filter chips
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        Surface(
+                            onClick = { showFilterPanel = !showFilterPanel },
+                            color = if (showFilterPanel || activeFilterCount > 0) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surface
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(
+                                width = 0.85.dp,
+                                color = if (showFilterPanel || activeFilterCount > 0) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    bi.borderSubtle
+                                }
+                            ),
+                            modifier = Modifier
+                                .heightIn(min = 56.dp)
+                                .testTag("insight_filter_toggle_btn")
                         ) {
-                            InsightStatusFilter.entries.forEach { sf ->
-                                FilterChip(
-                                    selected = statusFilter == sf,
-                                    onClick = { statusFilter = sf },
-                                    label = { Text(sf.label, style = MaterialTheme.typography.labelMedium) },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = MaterialTheme.colorScheme.primary,
-                                        selectedLabelColor = MaterialTheme.colorScheme.onPrimary
-                                    ),
-                                    modifier = Modifier.testTag("insight_status_filter_${sf.name.lowercase()}")
-                                )
-                            }
-                        }
-
-                        // Category filter chips
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            FilterChip(
-                                selected = selectedCategory == null,
-                                onClick = { selectedCategory = null },
-                                label = { Text("Semua Pilar", style = MaterialTheme.typography.labelMedium) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                    selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer
-                                ),
-                                modifier = Modifier.testTag("insight_cat_all")
-                            )
-                            InsightCategory.entries.forEach { cat ->
-                                val count = summary.categoryCounts[cat] ?: 0
-                                FilterChip(
-                                    selected = selectedCategory == cat,
-                                    onClick = { selectedCategory = if (selectedCategory == cat) null else cat },
-                                    label = {
-                                        Text(
-                                            text = if (count > 0) "${cat.label} ($count)" else cat.label,
-                                            style = MaterialTheme.typography.labelMedium
-                                        )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Tune,
+                                    contentDescription = "Buka filter dan aksi insight",
+                                    tint = if (showFilterPanel || activeFilterCount > 0) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
                                     },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                        selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer
-                                    ),
-                                    modifier = Modifier.testTag("insight_cat_${cat.code.lowercase()}")
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = if (activeFilterCount > 0) "Filter ($activeFilterCount)" else "Filter",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (showFilterPanel || activeFilterCount > 0) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
+                                    maxLines = 1
                                 )
                             }
                         }
+                    }
 
-                        Text(
-                            text = "Menampilkan ${filteredInsights.size} dari ${insights.size} temuan insight",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    AnimatedVisibility(
+                        visible = showFilterPanel,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut()
+                    ) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surface,
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(0.85.dp, bi.borderSubtle),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("insight_collapsible_filter_panel")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text(
+                                    text = "Saring Status Temuan",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    InsightStatusFilter.entries.forEach { sf ->
+                                        FilterChip(
+                                            selected = statusFilter == sf,
+                                            onClick = { statusFilter = sf },
+                                            label = {
+                                                Text(
+                                                    text = sf.label,
+                                                    style = MaterialTheme.typography.labelMedium
+                                                )
+                                            },
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                                selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                                            ),
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("insight_status_filter_${sf.name.lowercase()}")
+                                        )
+                                    }
+                                }
+
+                                HorizontalDivider(color = bi.borderSubtle.copy(alpha = 0.75f))
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Button(
+                                        onClick = { onShareBriefingWhatsApp(filteredInsights.ifEmpty { insights }) },
+                                        enabled = insights.isNotEmpty(),
+                                        shape = RoundedCornerShape(12.dp),
+                                        contentPadding = PaddingValues(horizontal = 10.dp),
+                                        modifier = Modifier
+                                            .weight(1.2f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("insight_share_briefing_wa_button")
+                                    ) {
+                                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(5.dp))
+                                        Text("Briefing WA", maxLines = 1, fontSize = 12.sp)
+                                    }
+                                    OutlinedButton(
+                                        onClick = { onExportCsv(filteredInsights.ifEmpty { insights }) },
+                                        enabled = insights.isNotEmpty(),
+                                        shape = RoundedCornerShape(12.dp),
+                                        contentPadding = PaddingValues(horizontal = 10.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("insight_export_csv_button")
+                                    ) {
+                                        Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(5.dp))
+                                        Text("CSV", maxLines = 1, fontSize = 12.sp)
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            selectedCategory = null
+                                            statusFilter = InsightStatusFilter.ACTIVE
+                                            searchQuery = ""
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        contentPadding = PaddingValues(horizontal = 10.dp),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("insight_filter_reset_button")
+                                    ) {
+                                        Icon(Icons.Default.Refresh, contentDescription = "Reset filter", modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
 
-            // Empty State or Insight Cards
+            // 3. List Header Bar
+            item(key = "insight_list_header") {
+                InsightListHeaderBar(
+                    totalCount = filteredInsights.size,
+                    activeFilterLabel = activeFilterLabel,
+                    isSelectionMode = isSelectionMode
+                )
+            }
+
+            // 4. Empty State or Insight Cards
             if (filteredInsights.isEmpty()) {
-                item {
-                    InsightSurfaceCard {
+                item(key = "insight_empty_state") {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface,
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(0.85.dp, bi.borderSubtle),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 20.dp),
+                                .padding(horizontal = 16.dp, vertical = 24.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
@@ -353,7 +444,7 @@ fun InsightScreen(
                                 imageVector = Icons.Default.AutoAwesome,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
-                                modifier = Modifier.size(44.dp)
+                                modifier = Modifier.size(40.dp)
                             )
                             Text(
                                 text = when {
@@ -362,6 +453,7 @@ fun InsightScreen(
                                     else -> "Tidak Ada Insight pada Filter Ini"
                                 },
                                 style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
@@ -371,7 +463,7 @@ fun InsightScreen(
                                     insights.isEmpty() ->
                                         "Tidak ada anomali signifikan, drop tajam, atau ancaman kompetitor yang terdeteksi pada periode aktif."
                                     else ->
-                                        "Coba pilih filter 'Semua' atau ubah kategori pilar untuk melihat temuan lainnya."
+                                        "Ketuk tombol di bawah untuk menampilkan semua temuan insight."
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -402,11 +494,18 @@ fun InsightScreen(
                 }
             } else {
                 items(visibleInsights, key = { it.key }) { item ->
+                    val isSelected = item.key in selectedInsightKeys
                     InsightItemCard(
                         item = item,
+                        isSelected = isSelected,
+                        isSelectionMode = isSelectionMode,
                         onOpenDetail = { onInsightClick(item) },
-                        onQuickToggleDone = { onQuickToggleDone(item) },
-                        onJumpToTarget = { onJumpToTarget(item) }
+                        onLongPressSelect = { onStartInsightSelection(item.key) },
+                        onToggleSelect = { onToggleInsightSelection(item.key) },
+                        onQuickCycleStatus = { onQuickCycleStatus(item) },
+                        onShareWhatsApp = { onShareSingleWhatsApp(item) },
+                        onJumpToTarget = { onJumpToTarget(item) },
+                        onLogActivity = { quickActivityInsight = item }
                     )
                 }
                 item(key = "insight_load_more") {
@@ -420,27 +519,93 @@ fun InsightScreen(
             }
         }
     }
+
+    quickActivityInsight?.let { targetInsight ->
+        QuickInsightActivityDialog(
+            item = targetInsight,
+            onDismiss = { quickActivityInsight = null },
+            onSave = { note, markDone ->
+                onSaveQuickInsightActivity(targetInsight, note, markDone)
+                quickActivityInsight = null
+            }
+        )
+    }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun InsightItemCard(
     item: BusinessInsightItem,
+    isSelected: Boolean,
+    isSelectionMode: Boolean,
     onOpenDetail: () -> Unit,
-    onQuickToggleDone: () -> Unit,
-    onJumpToTarget: () -> Unit
+    onLongPressSelect: () -> Unit,
+    onToggleSelect: () -> Unit,
+    onQuickCycleStatus: () -> Unit,
+    onShareWhatsApp: () -> Unit,
+    onJumpToTarget: () -> Unit,
+    onLogActivity: () -> Unit
 ) {
     val bi = LocalBiColors.current
+    val haptic = LocalHapticFeedback.current
     val (sevBg, sevFg) = insightSeverityColors(item.severity)
-    val isDone = item.status == InsightActionStatus.DONE
 
-    InsightSurfaceCard(
+    val cardContainer = if (isSelected) {
+        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
+    } else {
+        MaterialTheme.colorScheme.surface
+    }
+    val cardBorderColor = if (isSelected) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        bi.borderSubtle
+    }
+    val cardBorderWidth = if (isSelected) 1.5.dp else 0.85.dp
+
+    val statusCycleLabel = when (item.status) {
+        InsightActionStatus.OPEN -> "Proses"
+        InsightActionStatus.IN_PROGRESS -> "Selesai"
+        InsightActionStatus.DONE -> "Selesai"
+        InsightActionStatus.DISMISSED -> "Buka"
+    }
+    val statusCycleIcon = when (item.status) {
+        InsightActionStatus.OPEN -> Icons.Default.PendingActions
+        InsightActionStatus.IN_PROGRESS -> Icons.Default.CheckCircleOutline
+        InsightActionStatus.DONE -> Icons.Default.CheckCircle
+        InsightActionStatus.DISMISSED -> Icons.Default.Refresh
+    }
+    val statusCycleTint = when (item.status) {
+        InsightActionStatus.DONE -> bi.positive
+        InsightActionStatus.IN_PROGRESS -> bi.info
+        else -> MaterialTheme.colorScheme.primary
+    }
+
+    Surface(
+        color = cardContainer,
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(cardBorderWidth, cardBorderColor),
+        shadowElevation = if (isSelected) 1.5.dp else 0.6.dp,
         modifier = Modifier
-            .clip(MaterialTheme.shapes.medium)
-            .clickable(onClick = onOpenDetail)
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .combinedClickable(
+                onClick = {
+                    if (isSelectionMode) onToggleSelect() else onOpenDetail()
+                },
+                onLongClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    if (isSelectionMode) onToggleSelect() else onLongPressSelect()
+                }
+            )
             .testTag("insight_card_${item.key}")
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
-            // Top badges: Severity, Category, Status, Metric
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(9.dp)
+        ) {
+            // Top badges: Selection indicator, Severity, Category, Status, Metric
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -448,8 +613,17 @@ private fun InsightItemCard(
             ) {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
                 ) {
+                    if (isSelectionMode) {
+                        Icon(
+                            imageVector = if (isSelected) Icons.Default.CheckCircle else Icons.Default.CheckCircleOutline,
+                            contentDescription = if (isSelected) "Terpilih" else "Belum dipilih",
+                            tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                     Surface(color = sevBg, shape = CircleShape) {
                         Text(
                             text = item.severity.label.uppercase(),
@@ -487,6 +661,7 @@ private fun InsightItemCard(
                         }
                     }
                 }
+                Spacer(modifier = Modifier.width(6.dp))
                 Text(
                     text = item.metricBadge,
                     fontFamily = JetBrainsMono,
@@ -502,6 +677,7 @@ private fun InsightItemCard(
                 Text(
                     text = item.title,
                     style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
@@ -513,7 +689,7 @@ private fun InsightItemCard(
 
             // Recommendation box
             Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -534,46 +710,46 @@ private fun InsightItemCard(
                 )
             }
 
-            HorizontalDivider(color = bi.borderSubtle.copy(alpha = 0.7f))
-
-            // Action Strip
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                TextButton(
-                    onClick = onQuickToggleDone,
-                    modifier = Modifier
-                        .height(48.dp)
-                        .testTag("insight_toggle_done_${item.key}")
+            // 4 Clean 1-Tap Action Buttons (hidden while in multi-select mode)
+            if (!isSelectionMode) {
+                HorizontalDivider(color = bi.borderSubtle.copy(alpha = 0.7f))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = if (isDone) Icons.Default.CheckCircle else Icons.Default.CheckCircleOutline,
-                        contentDescription = null,
-                        tint = if (isDone) bi.positive else MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(17.dp)
+                    InsightQuickActionChip(
+                        icon = statusCycleIcon,
+                        label = statusCycleLabel,
+                        tint = statusCycleTint,
+                        onClick = onQuickCycleStatus,
+                        testTag = "insight_cycle_status_${item.key}",
+                        modifier = Modifier.weight(1f)
                     )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = if (isDone) "Selesai" else "Tandai Selesai",
-                        color = if (isDone) bi.positive else MaterialTheme.colorScheme.primary
+                    InsightQuickActionChip(
+                        icon = Icons.Default.Share,
+                        label = "WA",
+                        tint = bi.positive,
+                        onClick = onShareWhatsApp,
+                        testTag = "insight_share_wa_${item.key}",
+                        modifier = Modifier.weight(0.85f)
                     )
-                }
-                Spacer(modifier = Modifier.weight(1f))
-                TextButton(
-                    onClick = onJumpToTarget,
-                    modifier = Modifier
-                        .height(48.dp)
-                        .testTag("insight_jump_${item.key}")
-                ) {
-                    Text(
-                        text = item.target.actionLabel,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                    InsightQuickActionChip(
+                        icon = Icons.Default.OpenInNew,
+                        label = "Buka",
+                        tint = MaterialTheme.colorScheme.primary,
+                        onClick = onJumpToTarget,
+                        testTag = "insight_jump_${item.key}",
+                        modifier = Modifier.weight(0.9f)
                     )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(15.dp))
+                    InsightQuickActionChip(
+                        icon = Icons.Default.EditNote,
+                        label = "Catat",
+                        tint = bi.purple,
+                        onClick = onLogActivity,
+                        testTag = "insight_log_activity_${item.key}",
+                        modifier = Modifier.weight(0.95f)
+                    )
                 }
             }
         }
@@ -581,22 +757,46 @@ private fun InsightItemCard(
 }
 
 @Composable
-private fun InsightSurfaceCard(
-    modifier: Modifier = Modifier,
-    content: @Composable ColumnScope.() -> Unit
+private fun InsightQuickActionChip(
+    icon: ImageVector,
+    label: String,
+    tint: Color,
+    onClick: () -> Unit,
+    testTag: String,
+    modifier: Modifier = Modifier
 ) {
-    Card(
-        modifier = modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.medium,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(0.75.dp, LocalBiColors.current.borderSubtle.copy(alpha = 0.85f)),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.5.dp)
+    val bi = LocalBiColors.current
+    Surface(
+        onClick = onClick,
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(0.75.dp, bi.borderSubtle),
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .testTag(testTag)
     ) {
-        Column(
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
-            content = content
-        )
+                .padding(horizontal = 6.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = tint,
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }

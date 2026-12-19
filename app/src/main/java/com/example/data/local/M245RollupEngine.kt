@@ -36,16 +36,17 @@ data class RetentionInspection(
 object M245RollupEngine {
 
     const val DEFAULT_KEEP_HOT_MONTHS = 4
-    const val FISCAL_PERIOD_NORMALIZED_SETTING_KEY = "fiscal_period_normalized_v1"
+    const val FISCAL_PERIOD_NORMALIZED_SETTING_KEY = "fiscal_period_normalized_v2"
 
     /**
-     * One-time idempotent unification of legacy fiscal period strings (e.g. "2026-1", "2026-01",
-     * "1", "01", "P1", "2026-P01") into canonical 4-4-5 fiscal codes ("P01".."P12") across:
+     * Idempotent unification of fiscal period strings into pure canonical codes ("P01".."P12"),
+     * clearing period 0 or non-1..12 values to "" across:
      * - transactions.periode
      * - uploaded_files.monthsCsv
      * - summary_monthly_outlet (isArchived = 1 rows merged safely without PK collision)
      * - filter_presets.payloadJson
-     * Runs safely without schema migration or re-importing files.
+     * Runs once for v2 and auto-triggers whenever any non-canonical period exists in transactions
+     * (for example after restoring an older .db backup).
      */
     suspend fun normalizeLegacyFiscalPeriodsIfNeeded(
         database: M245Database,
@@ -54,7 +55,13 @@ object M245RollupEngine {
         val alreadyDone = runCatching {
             dao.getSettingValueOnce(FISCAL_PERIOD_NORMALIZED_SETTING_KEY) == "1"
         }.getOrDefault(false)
-        if (alreadyDone) return false
+        val hasDirtyPeriods = runCatching {
+            dao.getDistinctTransactionPeriodsOnce().any { raw ->
+                val norm = M245Formatters.normalizeFiscalPeriod(raw)
+                norm != raw
+            }
+        }.getOrDefault(false)
+        if (alreadyDone && !hasDirtyPeriods) return false
 
         val db = database.openHelper.writableDatabase
         var mutatedTxOrArchive = false
@@ -62,13 +69,13 @@ object M245RollupEngine {
 
         db.beginTransaction()
         try {
-            // 1. Normalize transactions.periode
+            // 1. Normalize transactions.periode (1..12 -> P01..P12; 0/invalid -> "")
             val txPeriodMappings = ArrayList<Pair<String, String>>()
             db.query("SELECT DISTINCT periode FROM transactions WHERE TRIM(periode) != ''").use { c ->
                 while (c.moveToNext()) {
                     val raw = c.getString(0).orEmpty()
                     val norm = M245Formatters.normalizeFiscalPeriod(raw)
-                    if (norm.isNotEmpty() && norm != raw) {
+                    if (norm != raw) {
                         txPeriodMappings.add(raw to norm)
                     }
                 }

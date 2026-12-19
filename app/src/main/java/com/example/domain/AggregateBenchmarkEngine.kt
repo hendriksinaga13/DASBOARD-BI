@@ -1,14 +1,16 @@
 package com.example.domain
 
 import com.example.data.local.TransactionEntity
-import java.util.Calendar
 import kotlin.math.max
 
 /**
- * Hasil agregat 5W, 13W, dan LM untuk 1 entitas (Outlet / Salesman / Produk)
- * berbasis Nomor Week (W) dan Periode (P) dari file LBP.
+ * Hasil agregat MTD, 5W, 13W, dan LM untuk 1 entitas (Outlet / Salesman / Produk)
+ * dari satu mesin perhitungan tunggal berbasis kolom Periode (1..12) dan Week (1..53).
  */
 data class EntityAggregateMetrics(
+    val currentOmset: Double = 0.0,
+    val currentCarton: Double = 0.0,
+    val hasCurrentFaktur: Boolean = false,
     val avg5wOmset: Double = 0.0,
     val avg13wOmset: Double = 0.0,
     val avgLmOmset: Double = 0.0,
@@ -24,11 +26,16 @@ data class EntityAggregateMetrics(
 )
 
 /**
- * Ringkasan agregat 5W, 13W, LM, dan LY tingkat layar/keseluruhan berbasis Week & Periode LBP.
+ * Ringkasan agregat tunggal untuk MTD, 5W, 13W, dan LM tingkat layar/keseluruhan
+ * berbasis kolom Periode (1..12 -> Jan..Des) dan Week (1..53) tanpa pencocokan tanggal ISO.
  */
 data class AggregateBenchmarkSummary(
     val anchorLabel: String = "—",
+    val activePeriodLabel: String = "—",
+    val isDateRangeMode: Boolean = false,
+    val scopeFilterSummary: String = "",
     val activeWeek: Int? = null,
+    val minAnchorWeek: Int? = null,
     val activePeriode: Int? = null,
     val prevPeriode: Int? = null,
     val activePeriodExpectedWeeks: Int = 4,
@@ -64,6 +71,9 @@ data class AggregateAnchor(
     val activeWeekNum: Int?,
     val activePeriodeKey: Long?,
     val activePeriodeNum: Int?,
+    val activePeriodeNums: List<Int>,
+    val activePeriodLabel: String,
+    val isDateRangeMode: Boolean,
     val mtdStartWeekKey: Long?,
     val activePeriodExpectedWeeks: Int,
     val w5TargetKeys: List<Long>,
@@ -79,9 +89,14 @@ data class AggregateAnchor(
 )
 
 /**
- * 1 Mesin Agregat Bersama untuk 5W, 13W, dan LM berbasis kolom Periode & Week LBP
- * (dengan fallback skema kalender fiskal 4-4-5 per kuartal untuk periode belum penuh).
- * Dipakai seragam oleh Overview, Outlet, Salesman, Produk, Kartu Stok, Poster Harian, dan Executive.
+ * SATU MESIN PERHITUNGAN TUNGGAL (Single Source of Truth) untuk MTD, 5W, 13W, dan LM.
+ *
+ * Aturan mutlak:
+ * 1) Periode murni angka 1..12 (periode 0 / kosong diabaikan), ditampilkan sebagai Jan..Des.
+ * 2) Week murni nomor week 1..53 dari kolom Week impor — ZERO pencocokan tanggal/minggu ISO.
+ * 3) Jejeran tombol Periode menentukan periode aktif secara penuh (misal pilih 1..3 -> MTD = 1..3).
+ * 4) 5W & 13W selalu mundur 5 dan 13 week tepat sebelum minWeek (week terkecil) dari periode terpilih.
+ * 5) Seluruh layar (Executive, Overview, Outlet, Salesman, Produk, Target Harian, Laporan) memakai mesin ini.
  */
 object AggregateBenchmarkEngine {
 
@@ -115,26 +130,21 @@ object AggregateBenchmarkEngine {
     }
 
     /**
-     * Menghasilkan tepat [count] week key kalender mundur persis sebelum ([anchorYear], [startWeek]),
-     * mendukung pergeseran lintas tahun (misal W1 -> W52/W53 tahun sebelumnya).
+     * Menghasilkan hingga [count] nomor week murni mundur persis sebelum [startWeek] (1..53).
+     * Tidak melakukan wrap ke tahun ISO sebelumnya — week < 1 tidak ada.
      */
     fun stepBackWeekKeys(
-        anchorYear: Int,
+        anchorYear: Int = 0,
         startWeek: Int,
         count: Int,
         allWeekKeys: Set<Long> = emptySet()
     ): List<Long> {
-        if (count <= 0) return emptyList()
+        if (count <= 0 || startWeek <= 1) return emptyList()
         val out = ArrayList<Long>(count)
-        var y = anchorYear
-        var w = startWeek
-        repeat(count) {
+        var w = startWeek - 1
+        while (w >= 1 && out.size < count) {
+            out.add(w.toLong())
             w -= 1
-            if (w < 1) {
-                y -= 1
-                w = if (allWeekKeys.contains(packKey(y, 53))) 53 else 52
-            }
-            out.add(packKey(y, w))
         }
         return out
     }
@@ -142,18 +152,10 @@ object AggregateBenchmarkEngine {
     private fun formatWeekRangeLabel(keys: Collection<Long>): String {
         if (keys.isEmpty()) return ""
         val sorted = keys.sorted()
-        val firstW = (sorted.first() % 100L).toInt()
-        val lastW = (sorted.last() % 100L).toInt()
+        val firstW = sorted.first().toInt()
+        val lastW = sorted.last().toInt()
         return if (firstW == lastW) "W$firstW" else "W$firstW–W$lastW"
     }
-
-    private fun extractYear(day: String): Int? =
-        day.trim().takeIf { it.length >= 4 }?.substring(0, 4)?.toIntOrNull()
-
-    private fun extractCalendarMonth(day: String): Int? =
-        day.trim().takeIf { it.length >= 7 && it[4] == '-' }?.substring(5, 7)?.toIntOrNull()
-
-    private fun packKey(year: Int, number: Int): Long = year.toLong() * 100L + number.toLong()
 
     /** Neto omset (canonical standard). */
     private fun rowOmset(r: TransactionEntity): Double = M245CanonicalMath.netOmset(r)
@@ -163,47 +165,63 @@ object AggregateBenchmarkEngine {
         return if (ctn.isFinite()) ctn else 0.0
     }
 
-    fun weekKeyOf(r: TransactionEntity, fallbackYear: Int): Long? {
-        val k = M245CanonicalMath.weekKey(r.week, null) ?: return null
-        if (k >= 10_000) return k.toLong()
-        val weekNum = k
-        val dayYear = extractYear(r.day)
-        val dayMonth = extractCalendarMonth(r.day)
-        val resolvedYear = when {
-            dayYear == null -> fallbackYear
-            weekNum <= 2 && dayMonth == 12 -> dayYear + 1
-            weekNum >= 51 && dayMonth == 1 -> dayYear - 1
-            else -> dayYear
+    /** Pure Week number (1..53) strictly from the imported Week column. Zero ISO date derivation. */
+    fun weekNumberOf(r: TransactionEntity): Int? = M245CanonicalMath.weekKey(r.week, null)
+
+    /** Pure Period number (1..12) strictly from the imported Periode column. Period 0 / blank -> null. */
+    fun periodNumberOf(r: TransactionEntity): Int? = M245Formatters.extractFiscalPeriodNumber(r.periode)
+
+    /** Pure week key (`1..53` as Long) kept for API compatibility. */
+    fun weekKeyOf(r: TransactionEntity, fallbackYear: Int = 0): Long? = weekNumberOf(r)?.toLong()
+
+    /** Pure period key (`1..12` as Long) kept for API compatibility. */
+    fun periodeKeyOf(r: TransactionEntity, fallbackYear: Int = 0): Long? = periodNumberOf(r)?.toLong()
+
+    /** Compact summary of active non-time global filters (e.g., "Salesman: Budi · Rayon: Medan"). */
+    fun buildScopeFilterSummary(
+        globalFilter: FilterState,
+        localFilter: LocalFilterState = LocalFilterState()
+    ): String {
+        val parts = ArrayList<String>()
+        val salesmen = (globalFilter.selections[FilterDimension.SALESMAN].orEmpty() +
+            localFilter.selections[FilterDimension.SALESMAN].orEmpty()).filter { it.isNotBlank() }.toSet()
+        if (salesmen.isNotEmpty()) {
+            parts.add("Salesman: ${FilterStateCodec.summarizeSelection(salesmen, 16)}")
         }
-        return packKey(resolvedYear, weekNum)
+        val otherDims = listOf(
+            FilterDimension.RAYON,
+            FilterDimension.DIVISI,
+            FilterDimension.SUBBRAND,
+            FilterDimension.CHANNEL,
+            FilterDimension.SALES_TEAM,
+            FilterDimension.PRODUK,
+            FilterDimension.KABUPATEN,
+            FilterDimension.KECAMATAN,
+            FilterDimension.TIPE_OUTLET
+        )
+        for (dim in otherDims) {
+            val sel = (globalFilter.selections[dim].orEmpty() +
+                localFilter.selections[dim].orEmpty()).filter { it.isNotBlank() }.toSet()
+            if (sel.isNotEmpty()) {
+                parts.add("${dim.label}: ${FilterStateCodec.summarizeSelection(sel, 14)}")
+            }
+        }
+        if (globalFilter.transType != TransTypeFilter.ALL) {
+            parts.add(globalFilter.transType.label)
+        }
+        if (globalFilter.query.isNotBlank()) {
+            parts.add("Cari: \"${globalFilter.query.trim().take(12)}\"")
+        }
+        return parts.take(3).joinToString(" · ")
     }
 
     /**
-     * Resolves `yyyyMM` for the row, keeping fiscal year boundaries intact
-     * (e.g. late-December rows tagged P1 belong to year+1, early-January rows tagged P12 belong to year-1).
-     */
-    fun periodeKeyOf(r: TransactionEntity, fallbackYear: Int): Long? {
-        val raw = M245CanonicalMath.periodKey(r.periode, null)
-        if (raw != null && raw >= 10_000) return raw.toLong()
-        val periodNum = raw ?: M245CanonicalMath.periodKey(r.periode, r.day)?.let { it % 100 } ?: return null
-        val dayYear = extractYear(r.day)
-        val dayMonth = extractCalendarMonth(r.day)
-        val resolvedYear = when {
-            dayYear == null -> fallbackYear
-            periodNum == 1 && dayMonth == 12 -> dayYear + 1
-            periodNum == 12 && dayMonth == 1 -> dayYear - 1
-            else -> dayYear
-        }
-        return packKey(resolvedYear, periodNum)
-    }
-
-    /**
-     * Menentukan acuan kronologis Week & Periode langsung dari kolom Periode & Week LBP
-     * (dengan fallback 4-4-5 saat periode belum penuh):
-     * - Jendela 5W = 5 week tepat sebelum week pertama periode MTD aktif (cth: P12 mulai W48 -> 47,46,45,44,43)
-     * - Jendela 13W = 13 week tepat sebelum week pertama periode MTD aktif (cth: P12 mulai W48 -> 47..35)
-     * - LM = 1 periode tepat sebelum periode MTD aktif
-     * - LY = periode sama 1 tahun sebelumnya
+     * Menentukan acuan Periode Aktif & Min Week murni dari kolom Periode (1..12) dan Week (1..53):
+     * - Periode Aktif = seluruh tombol periode yang dipilih (mis. Jan–Mar -> [1, 2, 3]).
+     * - minWeek = week paling kecil (awal) dari seluruh periode yang dipilih.
+     * - 5W = tepat 5 week sebelum minWeek (minWeek-1 .. minWeek-5).
+     * - 13W = tepat 13 week sebelum minWeek (minWeek-1 .. minWeek-13).
+     * - LM = 1 periode tersedia tepat sebelum periode paling awal yang dipilih.
      */
     fun resolveAnchor(
         allRows: List<TransactionEntity>,
@@ -211,175 +229,165 @@ object AggregateBenchmarkEngine {
         globalFilter: FilterState,
         localFilter: LocalFilterState = LocalFilterState()
     ): AggregateAnchor? {
-        val sourceForYear = filteredRows.ifEmpty { allRows }
-        if (sourceForYear.isEmpty()) return null
+        if (allRows.isEmpty() && filteredRows.isEmpty()) return null
 
-        val fallbackYear = sourceForYear.asSequence()
-            .mapNotNull { extractYear(it.day) }
-            .maxOrNull() ?: Calendar.getInstance().get(Calendar.YEAR)
+        val isDateRangeMode = globalFilter.fromDate.isNotBlank() || globalFilter.toDate.isNotBlank()
 
-        // Bangun peta Periode <-> Week langsung dari kolom Periode & Week seluruh data LBP impor
+        // Bangun peta Periode (1..12) <-> Week (1..53) murni dari data impor (abaikan periode 0 / kosong)
         val allWeekKeySet = HashSet<Long>()
-        val allPeriodeKeySet = HashSet<Long>()
-        val periodToWeeksMut = HashMap<Long, HashSet<Long>>()
-        val weekToPeriodsMut = HashMap<Long, HashSet<Long>>()
+        val allPeriodeSet = HashSet<Int>()
+        val periodToWeeksMut = HashMap<Int, HashSet<Int>>()
 
         for (r in allRows) {
-            val wk = weekKeyOf(r, fallbackYear)
-            val pk = periodeKeyOf(r, fallbackYear)
-            if (wk != null) allWeekKeySet.add(wk)
-            if (pk != null) allPeriodeKeySet.add(pk)
+            val wk = weekNumberOf(r)
+            val pk = periodNumberOf(r)
+            if (wk != null) allWeekKeySet.add(wk.toLong())
+            if (pk != null) allPeriodeSet.add(pk)
             if (pk != null && wk != null) {
                 periodToWeeksMut.getOrPut(pk) { HashSet() }.add(wk)
-                weekToPeriodsMut.getOrPut(wk) { HashSet() }.add(pk)
             }
         }
 
         val allWeekKeys = allWeekKeySet.sorted()
-        val allPeriodeKeys = allPeriodeKeySet.sorted()
-        val periodToWeeks: Map<Long, List<Long>> = periodToWeeksMut.mapValues { (_, s) -> s.sorted() }
+        val allPeriodeNums = allPeriodeSet.sorted()
+        val periodToWeeks: Map<Int, List<Int>> = periodToWeeksMut.mapValues { (_, s) -> s.sorted() }
 
-        val activeYear = filteredRows.asSequence()
-            .mapNotNull { extractYear(it.day) }
-            .maxOrNull() ?: fallbackYear
-
-        // Active Week: respect explicit WEEK filter if present, else max chronological week in filteredRows
         val explicitWeeks = (globalFilter.selections[FilterDimension.WEEK].orEmpty() +
             localFilter.selections[FilterDimension.WEEK].orEmpty())
-            .mapNotNull(::extractFirstInt)
-        val filteredWeekKeys = filteredRows.asSequence()
-            .mapNotNull { weekKeyOf(it, activeYear) }
+            .mapNotNull { M245CanonicalMath.weekKey(it, null) }
+            .distinct()
+            .sorted()
+
+        val filteredWeekNums = filteredRows.asSequence()
+            .mapNotNull(::weekNumberOf)
             .distinct()
             .sorted()
             .toList()
 
-        val activeWeekKey: Long? = when {
-            filteredWeekKeys.isNotEmpty() -> filteredWeekKeys.last()
-            explicitWeeks.isNotEmpty() -> packKey(activeYear, explicitWeeks.max())
-            allWeekKeys.isNotEmpty() -> allWeekKeys.last()
-            else -> null
-        }
-        val activeWeekNum = activeWeekKey?.let { (it % 100L).toInt() }
-
-        // Active Periode: latest chronological periode in filteredRows (fallback allPeriodeKeys)
-        val filteredPeriodeKeys = filteredRows.asSequence()
-            .mapNotNull { periodeKeyOf(it, activeYear) }
+        val filteredPeriodeNums = filteredRows.asSequence()
+            .mapNotNull(::periodNumberOf)
             .distinct()
             .sorted()
             .toList()
 
-        val activePeriodeKey: Long? = when {
-            filteredPeriodeKeys.isNotEmpty() -> filteredPeriodeKeys.last()
-            allPeriodeKeys.isNotEmpty() -> allPeriodeKeys.last()
+        // Periode aktif:
+        // - Jika mode Rentang Tanggal Lintas Periode aktif -> ambil periode yang muncul pada filteredRows.
+        // - Mode normal -> ikuti persis tombol Bar Periode (globalFilter.activeMonths).
+        val explicitPeriodNums = globalFilter.activeMonths
+            .mapNotNull { M245Formatters.extractFiscalPeriodNumber(it) }
+            .distinct()
+            .sorted()
+
+        val activePeriodeNums: List<Int> = when {
+            isDateRangeMode -> filteredPeriodeNums
+            explicitPeriodNums.isNotEmpty() -> explicitPeriodNums
+            filteredPeriodeNums.isNotEmpty() -> filteredPeriodeNums
+            allPeriodeNums.isNotEmpty() -> listOf(allPeriodeNums.last())
+            else -> emptyList()
+        }
+
+        val firstActivePeriode = activePeriodeNums.firstOrNull()
+        val lastActivePeriode = activePeriodeNums.lastOrNull()
+
+        val activeWeekNum: Int? = when {
+            filteredWeekNums.isNotEmpty() -> filteredWeekNums.last()
+            explicitWeeks.isNotEmpty() -> explicitWeeks.last()
+            activePeriodeNums.isNotEmpty() -> activePeriodeNums
+                .flatMap { periodToWeeks[it].orEmpty() }
+                .maxOrNull()
+            allWeekKeys.isNotEmpty() -> allWeekKeys.last().toInt()
             else -> null
         }
-        val activePeriodeNum = activePeriodeKey?.let { (it % 100L).toInt() }
 
-        // Resolve MTD start week directly from imported (Periode -> Week) mapping, with 4-4-5 fallback
-        val mtdStartWeekKey: Long? = when {
-            explicitWeeks.isNotEmpty() -> filteredWeekKeys.firstOrNull() ?: activeWeekKey
-            activePeriodeKey != null -> {
-                val pYear = (activePeriodeKey / 100L).toInt()
-                val pNum = (activePeriodeKey % 100L).toInt()
-                val observedPeriodWeeks = periodToWeeks[activePeriodeKey].orEmpty()
-                val expected445Start = if (pNum in 1..12) packKey(pYear, startWeek445(pNum)) else null
+        // minWeek dari periode terpilih (aturan: 5W & 13W mundur tepat sebelum minWeek)
+        val observedWeeksInActivePeriods = activePeriodeNums
+            .flatMap { periodToWeeks[it].orEmpty() }
+            .distinct()
+            .sorted()
 
-                if (observedPeriodWeeks.isNotEmpty()) {
-                    val observedMin = observedPeriodWeeks.first()
-                    // Data-driven first: jika expected445Start tidak dipakai oleh periode lebih awal di LBP,
-                    // gunakan yang lebih awal agar bulan parsial yang baru mulai di W49 tetap beracuan di W48.
-                    if (expected445Start != null && expected445Start < observedMin) {
-                        val claimedByEarlierPeriod = weekToPeriodsMut[expected445Start]
-                            ?.any { it < activePeriodeKey } == true
-                        if (claimedByEarlierPeriod) observedMin else expected445Start
-                    } else {
-                        observedMin
-                    }
-                } else {
-                    expected445Start ?: filteredWeekKeys.firstOrNull() ?: activeWeekKey
-                }
-            }
-            else -> filteredWeekKeys.firstOrNull() ?: activeWeekKey
+        val minWeekNum: Int? = when {
+            explicitWeeks.isNotEmpty() -> explicitWeeks.first()
+            isDateRangeMode -> filteredWeekNums.firstOrNull()
+                ?: observedWeeksInActivePeriods.firstOrNull()
+                ?: firstActivePeriode?.let(::startWeek445)
+            observedWeeksInActivePeriods.isNotEmpty() -> observedWeeksInActivePeriods.first()
+            filteredWeekNums.isNotEmpty() -> filteredWeekNums.first()
+            firstActivePeriode != null -> startWeek445(firstActivePeriode)
+            else -> activeWeekNum
         }
 
-        // Exact 5W & 13W calendar target windows strictly preceding mtdStartWeekKey
-        val w5TargetKeys: List<Long>
-        val w13TargetKeys: List<Long>
-        if (mtdStartWeekKey != null) {
-            val refYear = (mtdStartWeekKey / 100L).toInt()
-            val refWeek = (mtdStartWeekKey % 100L).toInt()
-            w5TargetKeys = stepBackWeekKeys(refYear, refWeek, 5, allWeekKeySet)
-            w13TargetKeys = stepBackWeekKeys(refYear, refWeek, 13, allWeekKeySet)
+        val w5TargetKeys: List<Long> = if (minWeekNum != null) {
+            stepBackWeekKeys(startWeek = minWeekNum, count = 5, allWeekKeys = allWeekKeySet)
         } else {
-            w5TargetKeys = emptyList()
-            w13TargetKeys = emptyList()
+            emptyList()
+        }
+        val w13TargetKeys: List<Long> = if (minWeekNum != null) {
+            stepBackWeekKeys(startWeek = minWeekNum, count = 13, allWeekKeys = allWeekKeySet)
+        } else {
+            emptyList()
         }
 
-        // Intersect exact calendar windows with weeks actually available in imported LBP data
         val w5Keys = w5TargetKeys.filterTo(HashSet()) { it in allWeekKeySet }
         val w13Keys = w13TargetKeys.filterTo(HashSet()) { it in allWeekKeySet }
         val w5RangeLabel = formatWeekRangeLabel(if (w5Keys.isNotEmpty()) w5Keys else w5TargetKeys)
         val w13RangeLabel = formatWeekRangeLabel(if (w13Keys.isNotEmpty()) w13Keys else w13TargetKeys)
 
-        // Expected weeks for active selection (respects 4-4-5 variable weeks per period & actual LBP data)
-        val latestKnownPeriodeKey = allPeriodeKeys.lastOrNull()
-        val selectedPeriodesForWeeks = filteredPeriodeKeys.ifEmpty { listOfNotNull(activePeriodeKey) }
-        val activePeriodExpectedWeeks = if (explicitWeeks.isNotEmpty()) {
-            max(1, filteredWeekKeys.size.coerceAtLeast(explicitWeeks.size))
-        } else if (selectedPeriodesForWeeks.isNotEmpty()) {
-            selectedPeriodesForWeeks.sumOf { pk ->
-                val pNum = (pk % 100L).toInt()
-                val observedCount = periodToWeeks[pk]?.size ?: 0
-                val std445 = if (pNum in 1..12) weeksInPeriod445(pNum) else 4
-                if (pk == latestKnownPeriodeKey) {
+        // Expected weeks for active selection (respects 4-4-5 variable weeks per period & actual data)
+        val latestKnownPeriode = allPeriodeNums.lastOrNull()
+        val activePeriodExpectedWeeks = when {
+            explicitWeeks.isNotEmpty() -> max(1, explicitWeeks.size)
+            isDateRangeMode && filteredWeekNums.isNotEmpty() -> max(1, filteredWeekNums.size)
+            activePeriodeNums.isNotEmpty() -> activePeriodeNums.sumOf { pNum ->
+                val observedCount = periodToWeeks[pNum]?.size ?: 0
+                val std445 = weeksInPeriod445(pNum)
+                if (pNum == latestKnownPeriode) {
                     max(observedCount, std445)
                 } else {
                     if (observedCount > 0) observedCount else std445
                 }
             }.coerceAtLeast(1)
-        } else {
-            4
+            else -> 4
         }
 
-        // LM: immediately preceding periode strictly before activePeriodeKey
-        val lmPeriodeKey: Long? = if (activePeriodeKey != null) {
-            val prevInData = allPeriodeKeys.lastOrNull { it < activePeriodeKey }
-            if (prevInData != null) {
-                prevInData
-            } else if (activePeriodeNum != null && activePeriodeNum > 1) {
-                packKey((activePeriodeKey / 100L).toInt(), activePeriodeNum - 1)
-            } else if (activePeriodeNum == 1) {
-                packKey((activePeriodeKey / 100L).toInt() - 1, 12)
-            } else {
-                null
-            }
-        } else {
-            null
+        // LM: 1 periode tersedia tepat sebelum periode paling awal yang dipilih
+        val lmPeriodeNum: Int? = firstActivePeriode?.let { first ->
+            allPeriodeNums.lastOrNull { it < first } ?: if (first > 1) first - 1 else null
         }
-        val lmPeriodeNum = lmPeriodeKey?.let { (it % 100L).toInt() }
 
-        val lyPeriodeKey: Long? = if (activePeriodeKey != null && activePeriodeNum != null) {
-            packKey((activePeriodeKey / 100L).toInt() - 1, activePeriodeNum)
+        val activePeriodLabel = if (isDateRangeMode) {
+            FilterStateCodec.formatDateRangeChip(globalFilter.fromDate, globalFilter.toDate)
+        } else if (activePeriodeNums.isNotEmpty()) {
+            M245Formatters.formatActivePeriodsSummary(activePeriodeNums.map { "P%02d".format(it) })
         } else {
-            null
+            "—"
+        }
+
+        val activeWeeksRangeLabel = when {
+            filteredWeekNums.isNotEmpty() -> formatWeekRangeLabel(filteredWeekNums.map(Int::toLong))
+            observedWeeksInActivePeriods.isNotEmpty() -> formatWeekRangeLabel(observedWeeksInActivePeriods.map(Int::toLong))
+            minWeekNum != null -> "W$minWeekNum"
+            else -> ""
         }
 
         val anchorLabel = buildString {
-            if (activeWeekNum != null) append("W$activeWeekNum")
-            if (activePeriodeNum != null) {
+            if (activePeriodLabel != "—") append(activePeriodLabel)
+            if (activeWeeksRangeLabel.isNotEmpty()) {
                 if (isNotEmpty()) append(" · ")
-                append("P$activePeriodeNum")
+                append(activeWeeksRangeLabel)
             }
             if (isEmpty()) append("—")
         }
 
         return AggregateAnchor(
-            activeYear = activeYear,
-            activeWeekKey = activeWeekKey,
+            activeYear = 0,
+            activeWeekKey = activeWeekNum?.toLong(),
             activeWeekNum = activeWeekNum,
-            activePeriodeKey = activePeriodeKey,
-            activePeriodeNum = activePeriodeNum,
-            mtdStartWeekKey = mtdStartWeekKey,
+            activePeriodeKey = lastActivePeriode?.toLong(),
+            activePeriodeNum = lastActivePeriode,
+            activePeriodeNums = activePeriodeNums,
+            activePeriodLabel = activePeriodLabel,
+            isDateRangeMode = isDateRangeMode,
+            mtdStartWeekKey = minWeekNum?.toLong(),
             activePeriodExpectedWeeks = activePeriodExpectedWeeks,
             w5TargetKeys = w5TargetKeys,
             w13TargetKeys = w13TargetKeys,
@@ -387,15 +395,15 @@ object AggregateBenchmarkEngine {
             w13Keys = w13Keys,
             w5RangeLabel = w5RangeLabel,
             w13RangeLabel = w13RangeLabel,
-            lmPeriodeKey = lmPeriodeKey,
+            lmPeriodeKey = lmPeriodeNum?.toLong(),
             lmPeriodeNum = lmPeriodeNum,
-            lyPeriodeKey = lyPeriodeKey,
+            lyPeriodeKey = null,
             anchorLabel = anchorLabel
         )
     }
 
     /**
-     * Menghitung ringkasan agregat 5W / 13W / LM / LY keseluruhan (tanpa breakdown entitas).
+     * Menghitung ringkasan agregat MTD / 5W / 13W / LM keseluruhan (tanpa breakdown entitas).
      */
     fun computeOverallBenchmark(
         allRows: List<TransactionEntity>,
@@ -414,8 +422,8 @@ object AggregateBenchmarkEngine {
     }
 
     /**
-     * Menghitung ringkasan agregat 5W / 13W / LM tingkat layar sekaligus per entitas
-     * (Outlet, Salesman, atau Produk/SKU) dalam satu lintasan berbasis Week & Periode LBP.
+     * SATU-SATUNYA fungsi perhitungan MTD, 5W, 13W, dan LM tingkat layar sekaligus per entitas
+     * (Outlet, Salesman, Produk/SKU, Target Harian) dalam satu lintasan.
      */
     fun computeWithEntityBreakdown(
         allRows: List<TransactionEntity>,
@@ -435,6 +443,8 @@ object AggregateBenchmarkEngine {
 
         class EntCurAcc {
             var omset = 0.0
+            var carton = 0.0
+            var hasFaktur = false
             val weeks = HashSet<Long>()
         }
 
@@ -445,7 +455,7 @@ object AggregateBenchmarkEngine {
             val ctn = rowCarton(r)
             currentOmset += oms
             currentCarton += ctn
-            val wk = weekKeyOf(r, anchor.activeYear)
+            val wk = weekNumberOf(r)?.toLong()
             if (wk != null) curWeekSet.add(wk)
 
             if (keyExtractor != null && entityCurMap != null) {
@@ -453,16 +463,18 @@ object AggregateBenchmarkEngine {
                 if (key.isNotEmpty()) {
                     val acc = entityCurMap.getOrPut(key) { EntCurAcc() }
                     acc.omset += oms
+                    acc.carton += ctn
+                    if (r.tt == "F" && oms > 0.0) acc.hasFaktur = true
                     if (wk != null) acc.weeks.add(wk)
                 }
             }
         }
 
         val currentWeeks = max(1, curWeekSet.size)
-        val currentWeeklyOmset = currentOmset / currentWeeks.toDouble()
-        val currentWeeklyCarton = currentCarton / currentWeeks.toDouble()
+        val currentWeeklyOmset = if (activeSource.isEmpty()) 0.0 else currentOmset / currentWeeks.toDouble()
+        val currentWeeklyCarton = if (activeSource.isEmpty()) 0.0 else currentCarton / currentWeeks.toDouble()
 
-        // Non-time filtered rows (Global ∩ Local ignoring time filters) for historical 5W / 13W / LM / LY
+        // Non-time filtered rows (mengikuti Salesman & semua dimensi non-waktu) untuk riwayat 5W / 13W / LM
         val nonTimeRows = allRows.filter { r ->
             if (fakturOnly && r.tt != "F") return@filter false
             UnifiedFilterEngine.matchTransaction(r, globalFilter, localFilter, ignoreTime = true)
@@ -480,9 +492,6 @@ object AggregateBenchmarkEngine {
         var lmCarton = 0.0
         val lmSeenWeeks = HashSet<Long>()
 
-        var lyOmset = 0.0
-        val lySeenWeeks = HashSet<Long>()
-
         class EntHistAcc {
             var oms5w = 0.0
             var ctn5w = 0.0
@@ -495,34 +504,29 @@ object AggregateBenchmarkEngine {
         val entityHistMap = if (keyExtractor != null) HashMap<String, EntHistAcc>() else null
 
         for (r in nonTimeRows) {
-            val wk = weekKeyOf(r, anchor.activeYear)
-            val pk = periodeKeyOf(r, anchor.activeYear)
+            val wk = weekNumberOf(r)?.toLong()
+            val pk = periodNumberOf(r)?.toLong()
             val oms = rowOmset(r)
             val ctn = rowCarton(r)
 
             val in5w = wk != null && anchor.w5Keys.contains(wk)
             val in13w = wk != null && anchor.w13Keys.contains(wk)
             val inLm = pk != null && anchor.lmPeriodeKey != null && pk == anchor.lmPeriodeKey
-            val inLy = pk != null && anchor.lyPeriodeKey != null && pk == anchor.lyPeriodeKey
 
             if (in5w) {
                 w5Omset += oms
                 w5Carton += ctn
-                if (wk != null) w5SeenWeeks.add(wk)
+                w5SeenWeeks.add(wk)
             }
             if (in13w) {
                 w13Omset += oms
                 w13Carton += ctn
-                if (wk != null) w13SeenWeeks.add(wk)
+                w13SeenWeeks.add(wk)
             }
             if (inLm) {
                 lmOmset += oms
                 lmCarton += ctn
                 if (wk != null) lmSeenWeeks.add(wk)
-            }
-            if (inLy) {
-                lyOmset += oms
-                if (wk != null) lySeenWeeks.add(wk)
             }
 
             if (keyExtractor != null && entityHistMap != null && (in5w || in13w || inLm)) {
@@ -547,11 +551,9 @@ object AggregateBenchmarkEngine {
 
         val has5w = w5SeenWeeks.isNotEmpty()
         val has13w = w13SeenWeeks.isNotEmpty()
-        val hasLm = lmSeenWeeks.isNotEmpty()
-        val hasLy = lySeenWeeks.isNotEmpty()
+        val hasLm = lmSeenWeeks.isNotEmpty() || (anchor.lmPeriodeKey != null && lmOmset != 0.0)
 
         val lmWeeks = max(1, lmSeenWeeks.size)
-        val lyWeeks = max(1, lySeenWeeks.size)
         val w5Divisor = max(1, minOf(5, anchor.w5Keys.size)).toDouble()
         val w13Divisor = max(1, minOf(13, anchor.w13Keys.size)).toDouble()
 
@@ -563,12 +565,14 @@ object AggregateBenchmarkEngine {
         val avgLmWeeklyOmset = if (hasLm) lmOmset / lmWeeks.toDouble() else null
         val totalLmCarton = if (hasLm) lmCarton else null
         val avgLmWeeklyCarton = if (hasLm) lmCarton / lmWeeks.toDouble() else null
-        val totalLyOmset = if (hasLy) lyOmset else null
-        val avgLyWeeklyOmset = if (hasLy) lyOmset / lyWeeks.toDouble() else null
 
         val summary = AggregateBenchmarkSummary(
             anchorLabel = anchor.anchorLabel,
+            activePeriodLabel = anchor.activePeriodLabel,
+            isDateRangeMode = anchor.isDateRangeMode,
+            scopeFilterSummary = buildScopeFilterSummary(globalFilter, localFilter),
             activeWeek = anchor.activeWeekNum,
+            minAnchorWeek = anchor.mtdStartWeekKey?.toInt(),
             activePeriode = anchor.activePeriodeNum,
             prevPeriode = anchor.lmPeriodeNum,
             activePeriodExpectedWeeks = anchor.activePeriodExpectedWeeks,
@@ -576,7 +580,7 @@ object AggregateBenchmarkEngine {
             currentWeeklyOmset = currentWeeklyOmset,
             currentCarton = currentCarton,
             currentWeeklyCarton = currentWeeklyCarton,
-            currentWeeks = currentWeeks,
+            currentWeeks = if (activeSource.isEmpty()) 0 else currentWeeks,
             avg5wOmset = avg5wOmset,
             avg5wCarton = avg5wCarton,
             delta5wPct = deltaPct(currentWeeklyOmset, avg5wOmset),
@@ -593,9 +597,9 @@ object AggregateBenchmarkEngine {
             avgLmWeeklyCarton = avgLmWeeklyCarton,
             lmWeeks = if (hasLm) lmWeeks else 0,
             deltaLmPct = deltaPct(currentWeeklyOmset, avgLmWeeklyOmset),
-            totalLyOmset = totalLyOmset,
-            lyWeeks = if (hasLy) lyWeeks else 0,
-            deltaLyPct = deltaPct(currentWeeklyOmset, avgLyWeeklyOmset)
+            totalLyOmset = null,
+            lyWeeks = 0,
+            deltaLyPct = null
         )
 
         if (keyExtractor == null || entityHistMap == null || entityCurMap == null) {
@@ -611,7 +615,9 @@ object AggregateBenchmarkEngine {
         for (key in allKeys) {
             val cur = entityCurMap[key]
             val hist = entityHistMap[key]
-            val curW = if (cur != null) cur.omset / currentWeeks.toDouble() else 0.0
+            val curOms = cur?.omset ?: 0.0
+            val curCtn = cur?.carton ?: 0.0
+            val curW = if (cur != null) curOms / currentWeeks.toDouble() else 0.0
             val a5Oms = if (has5w) (hist?.oms5w ?: 0.0) / w5Divisor else 0.0
             val a13Oms = if (has13w) (hist?.oms13w ?: 0.0) / w13Divisor else 0.0
             val totLmOms = hist?.omsLm ?: 0.0
@@ -622,6 +628,9 @@ object AggregateBenchmarkEngine {
             val aLmCtn = if (hasLm) totLmCtn / lmWeeks.toDouble() else 0.0
 
             perEntity[key] = EntityAggregateMetrics(
+                currentOmset = curOms,
+                currentCarton = curCtn,
+                hasCurrentFaktur = cur?.hasFaktur == true,
                 avg5wOmset = a5Oms,
                 avg13wOmset = a13Oms,
                 avgLmOmset = aLmOms,

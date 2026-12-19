@@ -42,6 +42,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -57,6 +61,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.Checklist
+import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.RocketLaunch
 import com.example.domain.BusinessInsightItem
@@ -64,8 +69,11 @@ import com.example.domain.DashboardUiState
 import com.example.domain.ExecutiveFilterType
 import com.example.domain.FilterDimension
 import com.example.domain.FilterScope
+import com.example.domain.HomeCommandCenterEngine
 import com.example.domain.LocalFilterState
+import com.example.domain.EveningRecapSummary
 import com.example.domain.M245Formatters
+import com.example.domain.MorningBriefingSummary
 import com.example.domain.settings.AchievementBand
 import com.example.domain.settings.ExecutiveDashboardSummary
 import com.example.domain.settings.ExecutiveSalesmanScorecard
@@ -75,6 +83,7 @@ import com.example.domain.settings.TargetRuleEvaluation
 import com.example.ui.components.AggregateBenchmarkCard
 import com.example.ui.components.BiKpiCard
 import com.example.ui.components.BiSectionCard
+import com.example.ui.components.CollapsibleHomeSectionCard
 import com.example.ui.components.EmptyDashboardState
 import com.example.ui.components.ExecutiveCategoryFilterBar
 import com.example.ui.components.ExecutiveDynamicKpiCard
@@ -84,9 +93,10 @@ import com.example.ui.components.ExecutiveMustHaveCard
 import com.example.ui.components.ExecutiveNplCard
 import com.example.ui.components.ExecutiveProgramCard
 import com.example.ui.components.HomeInsightSummaryCard
+import com.example.ui.components.HomeUnifiedCommandCard
 import com.example.ui.components.KpiAccent
+import com.example.ui.components.MorningBriefingExecutiveCard
 import com.example.ui.components.NplMonthlyTrendCard
-import com.example.ui.components.ScreenLocalFilterStrip
 import com.example.ui.components.formatCompactMetric
 import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.LocalBiColors
@@ -110,10 +120,19 @@ fun ExecutiveDashboardScreen(
     onLoadDemoData: () -> Unit,
     onInsightClick: (BusinessInsightItem) -> Unit = {},
     onOpenAllInsights: () -> Unit = {},
+    morningBriefingSummary: MorningBriefingSummary = MorningBriefingSummary(),
+    eveningRecapSummary: EveningRecapSummary = EveningRecapSummary(),
+    onOpenMorningBriefing: () -> Unit = {},
+    onOpenEveningRecap: () -> Unit = {},
+    onJumpOutletDrop: () -> Unit = {},
+    onJumpOutletNotYet: () -> Unit = {},
+    onJumpSalesmanCritical: () -> Unit = {},
+    onJumpProductFalling: () -> Unit = {},
+    onJumpProductHighReturn: () -> Unit = {},
+    onShareExecutiveWhatsApp: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val computed = uiState.computed
-    val localFilter = uiState.localFilters[FilterScope.EXECUTIVE] ?: LocalFilterState()
     val filterType = uiState.executiveFilterType
     val showTarget = filterType == ExecutiveFilterType.ALL || filterType == ExecutiveFilterType.TARGET
     val showInsentif = filterType == ExecutiveFilterType.ALL || filterType == ExecutiveFilterType.INSENTIF
@@ -123,12 +142,27 @@ fun ExecutiveDashboardScreen(
     val showProgram = filterType == ExecutiveFilterType.ALL || filterType == ExecutiveFilterType.PROGRAM
     val showDynamicKpi = filterType == ExecutiveFilterType.ALL || filterType == ExecutiveFilterType.DYNAMIC_KPI
 
+    val commandSnapshot = remember(computed, summary, uiState.insightSummary, uiState.workingDaysHk) {
+        HomeCommandCenterEngine.buildSnapshot(
+            computed = computed,
+            executiveSummary = summary,
+            insightSummary = uiState.insightSummary,
+            workingDaysHk = uiState.workingDaysHk
+        )
+    }
+    val effectiveBenchmark = if (summary.benchmark.avg5wOmset != null) summary.benchmark else computed.overviewBenchmark
+
+    var isBriefingInsightExpanded by remember { mutableStateOf(false) }
+    var isCommercialExpanded by remember { mutableStateOf(false) }
+    var isScorecardExpanded by remember { mutableStateOf(false) }
+
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
             .testTag("executive_dashboard_list"),
-        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 92.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 96.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         if (computed.totalRowCount == 0 && uiState.files.isEmpty()) {
             item(key = "exec_empty_data") {
@@ -140,322 +174,311 @@ fun ExecutiveDashboardScreen(
             return@LazyColumn
         }
 
-        item(key = "exec_local_filter") {
-            ScreenLocalFilterStrip(
-                scope = FilterScope.EXECUTIVE,
-                globalFilter = uiState.filterState,
-                localFilter = localFilter,
-                onOpenDimension = onOpenLocalDimension,
-                onResetLocal = onResetLocalFilter,
-                onRemoveLocalDimension = onRemoveLocalDimension,
-                onPromoteToGlobal = onPromoteLocalToGlobal,
-                onOpenGlobalFilter = onOpenGlobalFilter
+        // 1. Unified 5-Second Command Center Card (Metrics + 6 Critical Shortcuts + 5W/13W/LM + 4 1-Tap Actions)
+        item(key = "exec_unified_command_card") {
+            HomeUnifiedCommandCard(
+                title = "Ringkasan Eksekutif Hari Ini",
+                snapshot = commandSnapshot,
+                benchmark = effectiveBenchmark,
+                onJumpOutletDrop = onJumpOutletDrop,
+                onJumpOutletNotYet = onJumpOutletNotYet,
+                onJumpSalesmanCritical = onJumpSalesmanCritical,
+                onJumpProductFalling = onJumpProductFalling,
+                onJumpProductHighReturn = onJumpProductHighReturn,
+                onJumpInsights = onOpenAllInsights,
+                onShareWhatsApp = onShareExecutiveWhatsApp,
+                onOpenMorningBriefing = onOpenMorningBriefing,
+                onOpenEveningRecap = onOpenEveningRecap,
+                onOpenTargetSettings = { onOpenSettingModule(SettingModule.TARGET) },
+                onExportCsv = onExportExecutiveCsv
             )
         }
 
-        if (uiState.insightSummary.totalCount > 0) {
-            item(key = "exec_home_insight") {
-                HomeInsightSummaryCard(
-                    insights = uiState.insights,
-                    summary = uiState.insightSummary,
-                    onInsightClick = onInsightClick,
-                    onOpenAllInsights = onOpenAllInsights
-                )
-            }
-        }
-
-        if (summary.totalCommercialActiveCount == 0) {
-            item(key = "exec_benchmark_notarget") {
-                AggregateBenchmarkCard(
-                    title = "Benchmark Agregat Executive (5W · 13W · LM)",
-                    benchmark = summary.benchmark
-                )
-            }
-            item(key = "exec_empty_targets") {
-                ExecutiveNoTargetsCard(onOpenTargetSettings = { onOpenSettingModule(SettingModule.TARGET) })
-            }
-            return@LazyColumn
-        }
-
-        item(key = "exec_hero") {
-            ExecutiveHeroCard(
-                summary = summary,
-                onExportCsv = onExportExecutiveCsv,
-                onOpenTargetSettings = { onOpenSettingModule(SettingModule.TARGET) }
-            )
-        }
-
-        item(key = "exec_kpi_pair") {
-            val omsetGap = summary.totalActualOmset - summary.totalTargetOmset
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    BiKpiCard(
-                        label = "Target vs Capai Omset",
-                        value = M245Formatters.compactRp(summary.totalActualOmset),
-                        subtitle = if (summary.totalTargetOmset > 0.0) {
-                            "Target ${M245Formatters.compactRp(summary.totalTargetOmset)}"
-                        } else {
-                            "Belum ada target omset"
-                        },
-                        accent = KpiAccent.BRAND,
-                        modifier = Modifier.weight(1f)
-                    )
-                    BiKpiCard(
-                        label = "Selisih (Gap) Omset",
-                        value = if (summary.totalTargetOmset > 0.0) {
-                            "${if (omsetGap >= 0) "+" else ""}${M245Formatters.compactRp(omsetGap)}"
-                        } else {
-                            "—"
-                        },
-                        subtitle = "${summary.activeOmsetEvals.size} Omset · ${summary.activeProductivityEvals.size} Productivity",
-                        accent = if (omsetGap >= 0) KpiAccent.POSITIVE else KpiAccent.NEGATIVE,
-                        modifier = Modifier.weight(1f)
-                    )
+        // 2. Collapsible Section: Briefing Pagi, Rekap Sore & Insight Utama
+        val hasBriefingOrInsights = morningBriefingSummary.totalSalesmen > 0 ||
+            eveningRecapSummary.fieldHighlight.hasAnyLoggedFieldData ||
+            uiState.insightSummary.totalCount > 0
+        if (hasBriefingOrInsights) {
+            item(key = "exec_collapsible_briefing_insight") {
+                val insightSubtitle = when {
+                    uiState.insightSummary.criticalCount > 0 -> "${uiState.insightSummary.criticalCount} insight kritis · ${uiState.insightSummary.totalCount} total temuan"
+                    uiState.insightSummary.totalCount > 0 -> "${uiState.insightSummary.totalCount} insight & briefing harian siap dilihat"
+                    else -> "Briefing pagi & rekap aktivitas lapangan hari ini"
                 }
-                if (summary.activeIncentiveEvals.isNotEmpty() || summary.activeProgramEvals.isNotEmpty()) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        BiKpiCard(
-                            label = "Estimasi Insentif Tim",
-                            value = M245Formatters.compactRp(summary.totalEstimatedIncentiveRp),
-                            subtitle = "${summary.activeIncentiveEvals.size} skema insentif aktif",
-                            accent = KpiAccent.POSITIVE,
-                            modifier = Modifier.weight(1f)
-                        )
-                        BiKpiCard(
-                            label = "Estimasi Klaim Program",
-                            value = M245Formatters.compactRp(summary.totalProgramEstimatedClaimRp),
-                            subtitle = "${summary.activeProgramEvals.sumOf { it.qualifiedOutletsCount }} outlet lolos strata",
-                            accent = KpiAccent.INFO,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-            }
-        }
-
-        item(key = "exec_benchmark") {
-            AggregateBenchmarkCard(
-                title = "Benchmark Agregat Executive (5W · 13W · LM)",
-                benchmark = summary.benchmark
-            )
-        }
-
-        item(key = "exec_filter_bar") {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = "Evaluasi Komersial Aktif (${summary.totalCommercialActiveCount})",
-                    style = MaterialTheme.typography.titleMedium
-                )
-                ExecutiveCategoryFilterBar(
-                    selected = filterType,
-                    summary = summary,
-                    onSelect = onFilterTypeChange
-                )
-            }
-        }
-
-        if (showTarget && summary.activeOmsetEvals.isNotEmpty()) {
-            item(key = "exec_omset_header") {
-                SectionMiniHeader(
-                    icon = Icons.Default.TrendingUp,
-                    title = "Target Omset (${summary.activeOmsetEvals.size})",
-                    tint = MaterialTheme.colorScheme.primary,
-                    actionLabel = "Atur",
-                    onAction = { onOpenSettingModule(SettingModule.TARGET) }
-                )
-            }
-            items(summary.activeOmsetEvals, key = { "omset_${it.rule.id}" }) { ev ->
-                ExecutiveOmsetTargetCard(eval = ev)
-            }
-        }
-
-        if (showTarget && summary.activeProductivityEvals.isNotEmpty()) {
-            item(key = "exec_prod_header") {
-                SectionMiniHeader(
-                    icon = Icons.Default.Speed,
-                    title = "Target Productivity Otomatis (${summary.activeProductivityEvals.size})",
-                    tint = LocalBiColors.current.purple,
-                    actionLabel = "Atur",
-                    onAction = { onOpenSettingModule(SettingModule.TARGET) }
-                )
-            }
-            items(summary.activeProductivityEvals, key = { "prod_${it.rule.id}" }) { ev ->
-                ExecutiveProductivityTargetCard(eval = ev)
-            }
-        }
-
-        if (showInsentif && summary.activeIncentiveEvals.isNotEmpty()) {
-            item(key = "exec_incentive_header") {
-                SectionMiniHeader(
-                    icon = Icons.Default.Payments,
-                    title = "Insentif Setting (${summary.activeIncentiveEvals.size})",
-                    tint = LocalBiColors.current.positive,
-                    actionLabel = "Atur",
-                    onAction = { onOpenSettingModule(SettingModule.INSENTIF) }
-                )
-            }
-            items(summary.activeIncentiveEvals, key = { "inc_${it.rule.id}" }) { ev ->
-                ExecutiveIncentiveCard(
-                    eval = ev,
-                    onSelectSalesman = { name -> onOpenSalesmanDetail(FilterDimension.SALESMAN, name) }
-                )
-            }
-        }
-
-        if (showNpl && summary.activeNplEvals.isNotEmpty()) {
-            item(key = "exec_npl_header") {
-                SectionMiniHeader(
-                    icon = Icons.Default.RocketLaunch,
-                    title = "New Produk Launching / NPL (${summary.activeNplEvals.size})",
-                    tint = LocalBiColors.current.purple,
-                    actionLabel = "Atur",
-                    onAction = { onOpenSettingModule(SettingModule.NPL) }
-                )
-            }
-            item(key = "exec_npl_monthly_trend") {
-                NplMonthlyTrendCard(
-                    evaluations = summary.activeNplEvals,
-                    onOpenNplSettings = { onOpenSettingModule(SettingModule.NPL) },
-                    testTagPrefix = "exec_npl_trend",
-                    showEmptyPrompt = false
-                )
-            }
-            items(summary.activeNplEvals, key = { "npl_${it.rule.id}" }) { ev ->
-                ExecutiveNplCard(
-                    eval = ev,
-                    onSelectSalesman = { name -> onOpenSalesmanDetail(FilterDimension.SALESMAN, name) }
-                )
-            }
-        } else if (filterType == ExecutiveFilterType.NPL) {
-            item(key = "exec_npl_empty") {
-                NplMonthlyTrendCard(
-                    evaluations = emptyList(),
-                    onOpenNplSettings = { onOpenSettingModule(SettingModule.NPL) },
-                    testTagPrefix = "exec_npl_trend",
-                    showEmptyPrompt = true
-                )
-            }
-        }
-
-        if (showMustHave && summary.activeMustHaveEvals.isNotEmpty()) {
-            item(key = "exec_must_have_header") {
-                SectionMiniHeader(
-                    icon = Icons.Default.Checklist,
-                    title = "Must Have SKU (${summary.activeMustHaveEvals.size})",
-                    tint = LocalBiColors.current.info,
-                    actionLabel = "Atur",
-                    onAction = { onOpenSettingModule(SettingModule.MUST_HAVE) }
-                )
-            }
-            items(summary.activeMustHaveEvals, key = { "mh_${it.rule.id}" }) { ev ->
-                ExecutiveMustHaveCard(
-                    eval = ev,
-                    onSelectSalesman = { name -> onOpenSalesmanDetail(FilterDimension.SALESMAN, name) },
-                    onSelectOutlet = onOpenOutletDetail
-                )
-            }
-        } else if (filterType == ExecutiveFilterType.MUST_HAVE) {
-            item(key = "exec_must_have_empty") {
-                BiSectionCard(
-                    title = "Must Have SKU",
-                    subtitle = "Belum ada aturan Must Have SKU aktif",
-                    headerAction = {
-                        TextButton(onClick = { onOpenSettingModule(SettingModule.MUST_HAVE) }) {
-                            Text("Atur Must Have")
-                        }
-                    }
+                CollapsibleHomeSectionCard(
+                    icon = Icons.Default.Lightbulb,
+                    title = "Briefing Harian & Insight Utama",
+                    subtitle = insightSubtitle,
+                    badgeText = if (uiState.insightSummary.totalCount > 0) "${uiState.insightSummary.totalCount}" else null,
+                    expanded = isBriefingInsightExpanded,
+                    onToggle = { isBriefingInsightExpanded = !isBriefingInsightExpanded },
+                    testTag = "exec_section_briefing_insight"
                 ) {
-                    Text(
-                        text = "Tambahkan aturan Must Have SKU di Pengaturan untuk memantau kepatuhan outlet, Merge PCode, dan daftar gap outlet maupun salesman secara otomatis.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    if (morningBriefingSummary.totalSalesmen > 0 || eveningRecapSummary.fieldHighlight.hasAnyLoggedFieldData) {
+                        MorningBriefingExecutiveCard(
+                            briefingSummary = morningBriefingSummary,
+                            eveningSummary = eveningRecapSummary,
+                            onOpenMorningBriefing = onOpenMorningBriefing,
+                            onOpenEveningRecap = onOpenEveningRecap
+                        )
+                    }
+                    if (uiState.insightSummary.totalCount > 0) {
+                        HomeInsightSummaryCard(
+                            insights = uiState.insights,
+                            summary = uiState.insightSummary,
+                            onInsightClick = onInsightClick,
+                            onOpenAllInsights = onOpenAllInsights
+                        )
+                    }
                 }
             }
         }
 
-        if (showFokus && summary.activeFocusEvals.isNotEmpty()) {
-            item(key = "exec_focus_header") {
-                SectionMiniHeader(
-                    icon = Icons.Default.CenterFocusStrong,
-                    title = "Produk Fokus (${summary.activeFocusEvals.size})",
-                    tint = LocalBiColors.current.warning,
-                    actionLabel = "Atur",
-                    onAction = { onOpenSettingModule(SettingModule.PRODUK_FOKUS) }
-                )
+        // 3. Collapsible Section: Evaluasi Target & Program Komersial
+        item(key = "exec_collapsible_commercial") {
+            val commercialSubtitle = if (summary.totalCommercialActiveCount == 0) {
+                "Belum ada aturan target · ketuk untuk atur Target & Program"
+            } else {
+                buildString {
+                    if (summary.totalTargetOmset > 0.0) {
+                        append("Ach ${M245Formatters.pct(commandSnapshot.achPct)} · ")
+                    }
+                    append("${summary.totalCommercialActiveCount} aturan aktif")
+                    if (summary.totalEstimatedIncentiveRp > 0.0) {
+                        append(" · Insentif ${M245Formatters.compactRp(summary.totalEstimatedIncentiveRp, false)}")
+                    }
+                }
             }
-            items(summary.activeFocusEvals, key = { "focus_${it.rule.id}" }) { ev ->
-                ExecutiveFocusProductCard(eval = ev)
-            }
-        }
-
-        if (showProgram && summary.activeProgramEvals.isNotEmpty()) {
-            item(key = "exec_program_header") {
-                SectionMiniHeader(
-                    icon = Icons.Default.Campaign,
-                    title = "Program Berjalan (${summary.activeProgramEvals.size})",
-                    tint = LocalBiColors.current.info,
-                    actionLabel = "Atur",
-                    onAction = { onOpenSettingModule(SettingModule.PROGRAM_BERJALAN) }
-                )
-            }
-            items(summary.activeProgramEvals, key = { "prg_${it.rule.id}" }) { ev ->
-                ExecutiveProgramCard(
-                    eval = ev,
-                    onSelectOutlet = onOpenOutletDetail
-                )
-            }
-        }
-
-        if (showDynamicKpi && summary.activeDynamicKpiEvals.isNotEmpty()) {
-            item(key = "exec_dynamic_kpi_header") {
-                val weightInfo = if (summary.totalDynamicKpiWeightPct > 0.0) {
-                    " · Skor ${M245Formatters.pct(summary.weightedDynamicKpiScorePct)} (${summary.totalDynamicKpiWeightPct.roundToInt()}%)"
+            CollapsibleHomeSectionCard(
+                icon = Icons.Default.TrackChanges,
+                title = "Evaluasi Target & Program Komersial",
+                subtitle = commercialSubtitle,
+                badgeText = if (summary.totalCommercialActiveCount > 0) "${summary.totalCommercialActiveCount}" else null,
+                expanded = isCommercialExpanded,
+                onToggle = { isCommercialExpanded = !isCommercialExpanded },
+                testTag = "exec_section_commercial"
+            ) {
+                if (summary.totalCommercialActiveCount == 0) {
+                    ExecutiveNoTargetsCard(onOpenTargetSettings = { onOpenSettingModule(SettingModule.TARGET) })
                 } else {
-                    ""
-                }
-                SectionMiniHeader(
-                    icon = Icons.Default.AutoAwesome,
-                    title = "KPI Dinamis (${summary.activeDynamicKpiEvals.size})$weightInfo",
-                    tint = LocalBiColors.current.purple,
-                    actionLabel = "Studio",
-                    onAction = { onOpenSettingModule(SettingModule.DYNAMIC_KPI) }
-                )
-            }
-            items(summary.activeDynamicKpiEvals, key = { "dkpi_${it.rule.id}" }) { ev ->
-                ExecutiveDynamicKpiCard(
-                    eval = ev,
-                    onOpenTargetSettings = { onOpenSettingModule(SettingModule.TARGET) }
-                )
-            }
-        } else if (filterType == ExecutiveFilterType.DYNAMIC_KPI) {
-            item(key = "exec_dynamic_kpi_empty") {
-                BiSectionCard(
-                    title = "Studio KPI Dinamis",
-                    subtitle = "Belum ada KPI dinamis aktif yang ditampilkan di Executive",
-                    headerAction = {
-                        TextButton(onClick = { onOpenSettingModule(SettingModule.DYNAMIC_KPI) }) {
-                            Text("Buka Studio")
+                    ExecutiveCategoryFilterBar(
+                        selected = filterType,
+                        summary = summary,
+                        onSelect = onFilterTypeChange
+                    )
+
+                    if (summary.activeIncentiveEvals.isNotEmpty() || summary.activeProgramEvals.isNotEmpty()) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            BiKpiCard(
+                                label = "Estimasi Insentif Tim",
+                                value = M245Formatters.compactRp(summary.totalEstimatedIncentiveRp),
+                                subtitle = "${summary.activeIncentiveEvals.size} skema aktif",
+                                accent = KpiAccent.POSITIVE,
+                                modifier = Modifier.weight(1f)
+                            )
+                            BiKpiCard(
+                                label = "Estimasi Klaim Program",
+                                value = M245Formatters.compactRp(summary.totalProgramEstimatedClaimRp),
+                                subtitle = "${summary.activeProgramEvals.sumOf { it.qualifiedOutletsCount }} outlet lolos",
+                                accent = KpiAccent.INFO,
+                                modifier = Modifier.weight(1f)
+                            )
                         }
                     }
-                ) {
-                    Text(
-                        text = "Rancang KPI custom (Repeat Order 3x, Min Omset Toko, Multi-SKU Combo, dll.) langsung dari Studio KPI Dinamis tanpa ubah kode.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+
+                    if (showTarget && summary.activeOmsetEvals.isNotEmpty()) {
+                        SectionMiniHeader(
+                            icon = Icons.Default.TrendingUp,
+                            title = "Target Omset (${summary.activeOmsetEvals.size})",
+                            tint = MaterialTheme.colorScheme.primary,
+                            actionLabel = "Atur",
+                            onAction = { onOpenSettingModule(SettingModule.TARGET) }
+                        )
+                        summary.activeOmsetEvals.forEach { ev ->
+                            ExecutiveOmsetTargetCard(eval = ev)
+                        }
+                    }
+
+                    if (showTarget && summary.activeProductivityEvals.isNotEmpty()) {
+                        SectionMiniHeader(
+                            icon = Icons.Default.Speed,
+                            title = "Target Productivity (${summary.activeProductivityEvals.size})",
+                            tint = LocalBiColors.current.purple,
+                            actionLabel = "Atur",
+                            onAction = { onOpenSettingModule(SettingModule.TARGET) }
+                        )
+                        summary.activeProductivityEvals.forEach { ev ->
+                            ExecutiveProductivityTargetCard(eval = ev)
+                        }
+                    }
+
+                    if (showInsentif && summary.activeIncentiveEvals.isNotEmpty()) {
+                        SectionMiniHeader(
+                            icon = Icons.Default.Payments,
+                            title = "Insentif Setting (${summary.activeIncentiveEvals.size})",
+                            tint = LocalBiColors.current.positive,
+                            actionLabel = "Atur",
+                            onAction = { onOpenSettingModule(SettingModule.INSENTIF) }
+                        )
+                        summary.activeIncentiveEvals.forEach { ev ->
+                            ExecutiveIncentiveCard(
+                                eval = ev,
+                                onSelectSalesman = { name -> onOpenSalesmanDetail(FilterDimension.SALESMAN, name) }
+                            )
+                        }
+                    }
+
+                    if (showNpl && summary.activeNplEvals.isNotEmpty()) {
+                        SectionMiniHeader(
+                            icon = Icons.Default.RocketLaunch,
+                            title = "New Produk Launching / NPL (${summary.activeNplEvals.size})",
+                            tint = LocalBiColors.current.purple,
+                            actionLabel = "Atur",
+                            onAction = { onOpenSettingModule(SettingModule.NPL) }
+                        )
+                        NplMonthlyTrendCard(
+                            evaluations = summary.activeNplEvals,
+                            onOpenNplSettings = { onOpenSettingModule(SettingModule.NPL) },
+                            testTagPrefix = "exec_npl_trend",
+                            showEmptyPrompt = false
+                        )
+                        summary.activeNplEvals.forEach { ev ->
+                            ExecutiveNplCard(
+                                eval = ev,
+                                onSelectSalesman = { name -> onOpenSalesmanDetail(FilterDimension.SALESMAN, name) }
+                            )
+                        }
+                    } else if (filterType == ExecutiveFilterType.NPL) {
+                        NplMonthlyTrendCard(
+                            evaluations = emptyList(),
+                            onOpenNplSettings = { onOpenSettingModule(SettingModule.NPL) },
+                            testTagPrefix = "exec_npl_trend",
+                            showEmptyPrompt = true
+                        )
+                    }
+
+                    if (showMustHave && summary.activeMustHaveEvals.isNotEmpty()) {
+                        SectionMiniHeader(
+                            icon = Icons.Default.Checklist,
+                            title = "Must Have SKU (${summary.activeMustHaveEvals.size})",
+                            tint = LocalBiColors.current.info,
+                            actionLabel = "Atur",
+                            onAction = { onOpenSettingModule(SettingModule.MUST_HAVE) }
+                        )
+                        summary.activeMustHaveEvals.forEach { ev ->
+                            ExecutiveMustHaveCard(
+                                eval = ev,
+                                onSelectSalesman = { name -> onOpenSalesmanDetail(FilterDimension.SALESMAN, name) },
+                                onSelectOutlet = onOpenOutletDetail
+                            )
+                        }
+                    } else if (filterType == ExecutiveFilterType.MUST_HAVE) {
+                        BiSectionCard(
+                            title = "Must Have SKU",
+                            subtitle = "Belum ada aturan Must Have SKU aktif",
+                            headerAction = {
+                                TextButton(onClick = { onOpenSettingModule(SettingModule.MUST_HAVE) }) {
+                                    Text("Atur Must Have")
+                                }
+                            }
+                        ) {
+                            Text(
+                                text = "Tambahkan aturan Must Have SKU di Pengaturan untuk memantau kepatuhan outlet, Merge PCode, dan daftar gap outlet maupun salesman secara otomatis.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    if (showFokus && summary.activeFocusEvals.isNotEmpty()) {
+                        SectionMiniHeader(
+                            icon = Icons.Default.CenterFocusStrong,
+                            title = "Produk Fokus (${summary.activeFocusEvals.size})",
+                            tint = LocalBiColors.current.warning,
+                            actionLabel = "Atur",
+                            onAction = { onOpenSettingModule(SettingModule.PRODUK_FOKUS) }
+                        )
+                        summary.activeFocusEvals.forEach { ev ->
+                            ExecutiveFocusProductCard(eval = ev)
+                        }
+                    }
+
+                    if (showProgram && summary.activeProgramEvals.isNotEmpty()) {
+                        SectionMiniHeader(
+                            icon = Icons.Default.Campaign,
+                            title = "Program Berjalan (${summary.activeProgramEvals.size})",
+                            tint = LocalBiColors.current.info,
+                            actionLabel = "Atur",
+                            onAction = { onOpenSettingModule(SettingModule.PROGRAM_BERJALAN) }
+                        )
+                        summary.activeProgramEvals.forEach { ev ->
+                            ExecutiveProgramCard(
+                                eval = ev,
+                                onSelectOutlet = onOpenOutletDetail
+                            )
+                        }
+                    }
+
+                    if (showDynamicKpi && summary.activeDynamicKpiEvals.isNotEmpty()) {
+                        val weightInfo = if (summary.totalDynamicKpiWeightPct > 0.0) {
+                            " · Skor ${M245Formatters.pct(summary.weightedDynamicKpiScorePct)} (${summary.totalDynamicKpiWeightPct.roundToInt()}%)"
+                        } else {
+                            ""
+                        }
+                        SectionMiniHeader(
+                            icon = Icons.Default.AutoAwesome,
+                            title = "KPI Dinamis (${summary.activeDynamicKpiEvals.size})$weightInfo",
+                            tint = LocalBiColors.current.purple,
+                            actionLabel = "Studio",
+                            onAction = { onOpenSettingModule(SettingModule.DYNAMIC_KPI) }
+                        )
+                        summary.activeDynamicKpiEvals.forEach { ev ->
+                            ExecutiveDynamicKpiCard(
+                                eval = ev,
+                                onOpenTargetSettings = { onOpenSettingModule(SettingModule.TARGET) }
+                            )
+                        }
+                    } else if (filterType == ExecutiveFilterType.DYNAMIC_KPI) {
+                        BiSectionCard(
+                            title = "Studio KPI Dinamis",
+                            subtitle = "Belum ada KPI dinamis aktif yang ditampilkan di Executive",
+                            headerAction = {
+                                TextButton(onClick = { onOpenSettingModule(SettingModule.DYNAMIC_KPI) }) {
+                                    Text("Buka Studio")
+                                }
+                            }
+                        ) {
+                            Text(
+                                text = "Rancang KPI custom (Repeat Order 3x, Min Omset Toko, Multi-SKU Combo, dll.) langsung dari Studio KPI Dinamis tanpa ubah kode.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                 }
             }
         }
 
-        if (summary.salesmanScorecards.isNotEmpty() && (filterType == ExecutiveFilterType.ALL || filterType == ExecutiveFilterType.TARGET || filterType == ExecutiveFilterType.INSENTIF)) {
-            item(key = "exec_salesman_scorecard") {
-                ExecutiveSalesmanScorecardCard(
-                    scorecards = summary.salesmanScorecards,
-                    onSelectSalesman = { name ->
-                        onOpenSalesmanDetail(FilterDimension.SALESMAN, name)
-                    }
-                )
+        // 4. Collapsible Section: Scorecard Salesman
+        if (summary.salesmanScorecards.isNotEmpty()) {
+            item(key = "exec_collapsible_scorecard") {
+                val topName = summary.salesmanScorecards.firstOrNull()?.salesman.orEmpty()
+                CollapsibleHomeSectionCard(
+                    icon = Icons.Default.Person,
+                    title = "Scorecard Pencapaian Salesman",
+                    subtitle = if (topName.isNotBlank()) "Peringkat #1: $topName · ketuk untuk lihat semua" else "Evaluasi target per salesman",
+                    badgeText = "${summary.salesmanScorecards.size}",
+                    expanded = isScorecardExpanded,
+                    onToggle = { isScorecardExpanded = !isScorecardExpanded },
+                    testTag = "exec_section_scorecard"
+                ) {
+                    ExecutiveSalesmanScorecardCard(
+                        scorecards = summary.salesmanScorecards,
+                        onSelectSalesman = { name ->
+                            onOpenSalesmanDetail(FilterDimension.SALESMAN, name)
+                        }
+                    )
+                }
             }
         }
     }

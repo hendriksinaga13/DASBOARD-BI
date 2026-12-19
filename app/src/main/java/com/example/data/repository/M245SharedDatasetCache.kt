@@ -8,6 +8,7 @@ import com.example.data.local.OutletMasterEntity
 import com.example.data.local.RayonAliasEntity
 import com.example.data.local.TransactionEntity
 import com.example.domain.M245AnalyticsEngine
+import com.example.domain.M245Formatters
 import com.example.domain.RayonAuditReport
 import com.example.domain.RayonNormalizationEngine
 import java.util.concurrent.atomic.AtomicBoolean
@@ -89,6 +90,11 @@ object M245SharedDatasetCache {
             ) { txSig, outletSig, aliases ->
                 Triple(txSig, outletSig, aliases)
             }.collectLatest { (_, _, aliases) ->
+                if (database != null) {
+                    runCatching {
+                        M245RollupEngine.normalizeLegacyFiscalPeriodsIfNeeded(database, dao)
+                    }
+                }
                 hydrateDataset(dao = dao, aliases = aliases)
             }
         }
@@ -145,7 +151,7 @@ object M245SharedDatasetCache {
         fun internTx(tx: TransactionEntity): TransactionEntity = tx.copy(
             fileName = intern(tx.fileName),
             day = intern(tx.day),
-            periode = intern(tx.periode),
+            periode = intern(M245Formatters.normalizeFiscalPeriod(tx.periode)),
             week = intern(tx.week),
             tt = intern(tx.tt),
             salesman = intern(tx.salesman),
@@ -192,7 +198,7 @@ object M245SharedDatasetCache {
         val rawPeriods = dao.getDistinctTransactionPeriodsOnce()
         val sortedPeriods = rawPeriods
             .asSequence()
-            .map { it.trim() }
+            .map { M245Formatters.normalizeFiscalPeriod(it) }
             .filter { it.isNotEmpty() }
             .distinct()
             .sortedWith { a, b -> M245AnalyticsEngine.comparePeriods(a, b) }

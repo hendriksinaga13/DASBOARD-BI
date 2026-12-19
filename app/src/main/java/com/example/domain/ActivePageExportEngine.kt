@@ -90,6 +90,7 @@ object ActivePageExportEngine {
         AppTab.PRODUK -> "Produk"
         AppTab.INSIGHT -> "Insight"
         AppTab.DAILY_ACTIVITY -> "Daily Activity"
+        AppTab.MORNING_BRIEFING -> "Briefing Pagi"
         AppTab.STOCK_CARD -> "Kartu Stok"
         AppTab.SURVEY -> "Survey Kompetitor"
         AppTab.DATA -> "Data & File"
@@ -115,6 +116,7 @@ object ActivePageExportEngine {
             AppTab.PRODUK -> buildProductDocument(computed, filterSummary, generatedAt)
             AppTab.INSIGHT -> buildInsightDocument(uiState, filterSummary, generatedAt)
             AppTab.DAILY_ACTIVITY -> buildDailyActivityDocument(uiState, filterSummary, generatedAt)
+            AppTab.MORNING_BRIEFING -> buildSalesmanDocument(computed, filterSummary, generatedAt)
             AppTab.STOCK_CARD -> buildStockCardDocument(uiState, filterSummary, generatedAt)
             AppTab.SURVEY -> buildSurveyDocument(uiState, filterSummary, generatedAt)
             AppTab.DATA -> buildDataDocument(uiState, computed, filterSummary, generatedAt)
@@ -135,6 +137,8 @@ object ActivePageExportEngine {
         val matched = baseList.filter { row ->
             val matchHealth = when (uiState.outletHealthFilter) {
                 OutletHealthFilter.ALL -> true
+                OutletHealthFilter.DROP_30 -> OutletDropRiskEngine.assess(row, uiState.outletFollowUps[row.key]).isDrop30
+                OutletHealthFilter.LAMA_14H -> OutletDropRiskEngine.assess(row, uiState.outletFollowUps[row.key]).isDormant14d
                 OutletHealthFilter.TERCAPAI -> row.healthStatus == OutletHealthStatus.TERCAPAI
                 OutletHealthFilter.TIME_GONE -> row.healthStatus == OutletHealthStatus.TIME_GONE
                 OutletHealthFilter.DI_BAWAH_TARGET -> row.healthStatus == OutletHealthStatus.DI_BAWAH_TARGET
@@ -152,6 +156,11 @@ object ActivePageExportEngine {
                 row.tipe.contains(q, ignoreCase = true)
         }
         return when (uiState.outletSortBy) {
+            OutletSortBy.URGENCY_DESC -> matched.sortedWith(
+                compareByDescending<OutletMonitoringRow> {
+                    OutletDropRiskEngine.assess(it, uiState.outletFollowUps[it.key]).urgencyScore
+                }.thenBy { it.gapOms }.thenByDescending { it.tgtOms }
+            )
             OutletSortBy.OMSET_DESC -> matched.sortedWith(
                 compareByDescending<OutletMonitoringRow> { it.capaiOms }.thenByDescending { it.tgtOms }
             )

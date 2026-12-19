@@ -58,12 +58,15 @@ import com.example.domain.FilterPresetItem
 import com.example.domain.FilterScope
 import com.example.domain.FilterState
 import com.example.domain.FilterStateCodec
+import com.example.domain.HomeCommandCenterEngine
 import com.example.domain.HomeSubTab
 import com.example.domain.LAST_USED_FILTER_PRESET_ID
 import com.example.domain.LocalFilterState
 import com.example.domain.QuickDateRangePreset
 import com.example.domain.M245AnalyticsEngine
 import com.example.domain.M245Formatters
+import com.example.domain.MorningBriefingEngine
+import com.example.domain.OutletDropRiskEngine
 import com.example.domain.OutletFollowUpShareFormatter
 import com.example.domain.OutletFollowUpStatus
 import com.example.domain.OutletHealthFilter
@@ -74,10 +77,20 @@ import com.example.domain.OutletProfileDetail
 import com.example.domain.OutletSortBy
 import com.example.domain.OutletTab
 import com.example.domain.OutletViewMode
+import com.example.domain.DailyActivityPrefill
+import com.example.domain.IncomingShareIntentPayload
+import com.example.domain.SalesmanCoachingEngine
+import com.example.domain.SalesmanViewMode
+import com.example.domain.PendingShareBatch
 import com.example.domain.ProductContributionRow
 import com.example.domain.ProductIntelligenceEngine
 import com.example.domain.ProductProgramRuleSet
+import com.example.domain.ProductPushEngine
 import com.example.domain.ProductQuickFilter
+import com.example.domain.ShareDetectedKind
+import com.example.domain.ShareImportTarget
+import com.example.domain.ShareReceiverMode
+import com.example.domain.SharedOutletNoteDraft
 import com.example.domain.ProductSortBy
 import com.example.domain.ProductTab
 import com.example.domain.ProductViewMode
@@ -295,7 +308,11 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                             local.copy(selections = nextSel)
                         }
                     }
+                    val cleanedGlobalSelections = updatedSelections.filterKeys {
+                        it != FilterDimension.PERIODE && it != FilterDimension.TANGGAL
+                    }
                     val validActiveMonths = baseFilter.activeMonths
+                        .mapNotNull { M245Formatters.normalizeFiscalPeriod(it).takeIf(String::isNotEmpty) }
                         .filter { allMonths.contains(it) }
                         .toSet()
                     val nextActiveMonths = when {
@@ -314,12 +331,12 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                         currentMonthHkSummary = monthHkSummary,
                         rayonAliases = aliases,
                         rayonAuditReport = snap.rayonAuditReport,
-                        localFilters = updatedLocalFilters,
+                        localFilters = emptyMap(),
                         competitorSurveys = scopedSurveys,
                         competitorSurveySummary = CompetitorSurveyAnalytics.summarize(scopedSurveys),
                         filterState = baseFilter.copy(
                             activeMonths = nextActiveMonths,
-                            selections = updatedSelections
+                            selections = cleanedGlobalSelections
                         )
                     )
                 }
@@ -398,6 +415,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                     (cachedTransactions.isNotEmpty() || cachedMasterOutlets.isNotEmpty()) &&
                     (activeTabNow == AppTab.OUTLET ||
                         activeTabNow == AppTab.SALESMAN ||
+                        activeTabNow == AppTab.MORNING_BRIEFING ||
                         activeTabNow == AppTab.PRODUK ||
                         activeTabNow == AppTab.INSIGHT)
                 if (shouldRecompute) {
@@ -473,8 +491,20 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
             repository.settingsFlow.collectLatest { settings ->
                 val rawTheme = settings.firstOrNull { it.settingKey == "theme_mode" }?.settingValue
                 val parsed = AppThemeMode.fromCode(rawTheme)
+                val todayKey = com.example.domain.MorningBriefingEngine.todayDateKey()
+                val rawSent = settings.firstOrNull { it.settingKey == "morning_briefing_sent_$todayKey" }?.settingValue.orEmpty()
+                val parsedSent = if (rawSent.isBlank()) emptySet() else rawSent.split("\n").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+                val rawNote = settings.firstOrNull { it.settingKey == "morning_briefing_supervisor_note" }?.settingValue.orEmpty()
+                val rawEveningSent = settings.firstOrNull { it.settingKey == "evening_recap_sent_$todayKey" }?.settingValue.orEmpty()
+                val rawEveningNote = settings.firstOrNull { it.settingKey == "evening_recap_supervisor_note" }?.settingValue.orEmpty()
                 _uiState.update { cur ->
-                    if (cur.themeMode == parsed) cur else cur.copy(themeMode = parsed)
+                    cur.copy(
+                        themeMode = parsed,
+                        morningBriefingSentToday = parsedSent,
+                        morningBriefingNote = if (cur.morningBriefingNote.isBlank() && rawNote.isNotBlank()) rawNote else cur.morningBriefingNote,
+                        eveningRecapSentToday = rawEveningSent == "1" || rawEveningSent.equals("true", ignoreCase = true),
+                        eveningRecapNote = if (cur.eveningRecapNote.isBlank() && rawEveningNote.isNotBlank()) rawEveningNote else cur.eveningRecapNote
+                    )
                 }
             }
         }
@@ -786,7 +816,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                         val key = OutletCacheKey(datasetVersion, snapshotState.filterState, outLocal, snapshotState.workingDaysHk, rulesVer, pmCount)
                         outletSliceCache[key]?.let { applyOutletSlice(applyBaseToComputed(snapshotState.computed, cachedBase), it) }
                     }
-                    targetTab == AppTab.SALESMAN -> {
+                    targetTab == AppTab.SALESMAN || targetTab == AppTab.MORNING_BRIEFING -> {
                         val smLocal = snapshotState.localFilters[FilterScope.SALESMAN] ?: LocalFilterState()
                         val key = SalesmanCacheKey(datasetVersion, snapshotState.filterState, smLocal, snapshotState.workingDaysHk, rulesVer, pmCount)
                         salesmanSliceCache[key]?.let { applySalesmanSlice(applyBaseToComputed(snapshotState.computed, cachedBase), it) }
@@ -883,7 +913,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                         ).also { outletSliceCache.putBounded(key, it) }
                         merged = applyOutletSlice(merged, slice)
                     }
-                    activeTabNow == AppTab.SALESMAN -> {
+                    activeTabNow == AppTab.SALESMAN || activeTabNow == AppTab.MORNING_BRIEFING -> {
                         val smLocal = currentState.localFilters[FilterScope.SALESMAN] ?: LocalFilterState()
                         val key = SalesmanCacheKey(datasetVersion, currentState.filterState, smLocal, currentState.workingDaysHk, commercialRulesVersion, currentState.productMasterList.size)
                         val slice = salesmanSliceCache[key] ?: M245AnalyticsEngine.computeSalesmanSlice(
@@ -1002,10 +1032,24 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun selectTab(tab: AppTab) {
         val prev = _uiState.value.activeTab
-        _uiState.update { it.copy(activeTab = tab) }
+        _uiState.update {
+            it.copy(
+                activeTab = tab,
+                selectedOutletKeys = if (tab != AppTab.OUTLET) emptySet() else it.selectedOutletKeys,
+                showSelectedOutletsPage = if (tab != AppTab.OUTLET) false else it.showSelectedOutletsPage,
+                showBulkOutletStatusDialog = if (tab != AppTab.OUTLET) false else it.showBulkOutletStatusDialog,
+                selectedSalesmanNames = if (tab != AppTab.SALESMAN) emptySet() else it.selectedSalesmanNames,
+                showSelectedSalesmenPage = if (tab != AppTab.SALESMAN) false else it.showSelectedSalesmenPage,
+                selectedSkuKeys = if (tab != AppTab.PRODUK) emptySet() else it.selectedSkuKeys,
+                showSelectedSkusPage = if (tab != AppTab.PRODUK) false else it.showSelectedSkusPage,
+                selectedInsightKeys = if (tab != AppTab.INSIGHT) emptySet() else it.selectedInsightKeys,
+                showSelectedInsightsPage = if (tab != AppTab.INSIGHT) false else it.showSelectedInsightsPage,
+                showBulkInsightStatusDialog = if (tab != AppTab.INSIGHT) false else it.showBulkInsightStatusDialog
+            )
+        }
         if (prev != tab) {
             when (tab) {
-                AppTab.OVERVIEW, AppTab.OUTLET, AppTab.SALESMAN, AppTab.PRODUK, AppTab.INSIGHT -> {
+                AppTab.OVERVIEW, AppTab.OUTLET, AppTab.SALESMAN, AppTab.MORNING_BRIEFING, AppTab.PRODUK, AppTab.INSIGHT -> {
                     recomputeDashboard(debounceMs = 0L)
                 }
                 AppTab.DATA -> {
@@ -1026,6 +1070,103 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun setExecutiveFilterType(type: ExecutiveFilterType) {
         _uiState.update { it.copy(executiveFilterType = type) }
+    }
+
+    fun jumpFromHomeToOutletDrop() {
+        _uiState.update {
+            it.copy(
+                activeTab = AppTab.OUTLET,
+                outletTab = OutletTab.SEMUA,
+                outletHealthFilter = OutletHealthFilter.DROP_30,
+                outletSortBy = OutletSortBy.URGENCY_DESC,
+                selectedOutletKeys = emptySet(),
+                showSelectedOutletsPage = false
+            )
+        }
+        recomputeDashboard(debounceMs = 0L)
+    }
+
+    fun jumpFromHomeToOutletNotYet() {
+        _uiState.update {
+            it.copy(
+                activeTab = AppTab.OUTLET,
+                outletTab = OutletTab.BELUM,
+                outletHealthFilter = OutletHealthFilter.ALL,
+                selectedOutletKeys = emptySet(),
+                showSelectedOutletsPage = false
+            )
+        }
+        recomputeDashboard(debounceMs = 0L)
+    }
+
+    fun jumpFromHomeToSalesmanCritical() {
+        _uiState.update {
+            it.copy(
+                activeTab = AppTab.SALESMAN,
+                salesmanTab = SalesmanTab.SALESMAN,
+                salesmanQuickFilter = SalesmanQuickFilter.KRITIS,
+                selectedSalesmanNames = emptySet(),
+                showSelectedSalesmenPage = false
+            )
+        }
+        recomputeDashboard(debounceMs = 0L)
+    }
+
+    fun jumpFromHomeToProductFalling() {
+        _uiState.update {
+            it.copy(
+                activeTab = AppTab.PRODUK,
+                productTab = ProductTab.SKU,
+                productQuickFilter = ProductQuickFilter.TURUN,
+                selectedSkuKeys = emptySet(),
+                showSelectedSkusPage = false
+            )
+        }
+        recomputeDashboard(debounceMs = 0L)
+    }
+
+    fun jumpFromHomeToProductHighReturn() {
+        _uiState.update {
+            it.copy(
+                activeTab = AppTab.PRODUK,
+                productTab = ProductTab.SKU,
+                productQuickFilter = ProductQuickFilter.RETUR_TINGGI,
+                selectedSkuKeys = emptySet(),
+                showSelectedSkusPage = false
+            )
+        }
+        recomputeDashboard(debounceMs = 0L)
+    }
+
+    fun shareHomeExecutiveSummaryWhatsApp(executiveSummary: ExecutiveDashboardSummary) {
+        viewModelScope.launch {
+            val state = _uiState.value
+            val periodLabel = state.filterState.activeMonths.sorted().joinToString(", ")
+                .ifBlank { state.computed.allMonths.lastOrNull().orEmpty() }
+            val text = withContext(Dispatchers.Default) {
+                val snapshot = HomeCommandCenterEngine.buildSnapshot(
+                    computed = state.computed,
+                    executiveSummary = executiveSummary,
+                    insightSummary = state.insightSummary,
+                    workingDaysHk = state.workingDaysHk
+                )
+                val benchmark = if (executiveSummary.benchmark.avg5wOmset != null) {
+                    executiveSummary.benchmark
+                } else {
+                    state.computed.overviewBenchmark
+                }
+                HomeCommandCenterEngine.formatHomeExecutiveWhatsApp(
+                    snapshot = snapshot,
+                    benchmark = benchmark,
+                    periodLabel = periodLabel,
+                    topInsights = state.insights.take(3)
+                )
+            }
+            repository.sharePlainText(
+                subject = "Ringkasan Eksekutif Harian · M245",
+                text = text
+            )
+        }
     }
 
     fun toggleFilterBar() {
@@ -1297,19 +1438,29 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun toggleActiveMonth(month: String) {
         val cur = _uiState.value
+        val normMonth = M245Formatters.normalizeFiscalPeriod(month)
+        if (normMonth.isEmpty()) return
+        val wasDateRangeMode = cur.filterState.fromDate.isNotBlank() || cur.filterState.toDate.isNotBlank()
         val current = cur.filterState.activeMonths
-        val next = if (current.contains(month)) {
+        val next = if (wasDateRangeMode) {
+            // Returning from Cross-Period Date Range mode: activate the tapped period immediately
+            setOf(normMonth)
+        } else if (current.contains(normMonth)) {
             if (current.size <= 1) {
-                _uiState.update { it.copy(snackbarMessage = "Minimal 1 bulan harus tetap aktif") }
+                _uiState.update { it.copy(snackbarMessage = "Minimal 1 periode harus tetap aktif") }
                 return
             }
-            current - month
+            current - normMonth
         } else {
-            current + month
+            current + normMonth
         }
         _uiState.update { state ->
             state.copy(
-                filterState = state.filterState.copy(activeMonths = next),
+                filterState = state.filterState.copy(
+                    activeMonths = next,
+                    fromDate = "",
+                    toDate = ""
+                ),
                 activePresetId = null
             )
         }
@@ -1321,7 +1472,8 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         val cur = _uiState.value
         val all = cur.computed.allMonths
         if (all.isEmpty()) return
-        val allSelected = all.all { cur.filterState.activeMonths.contains(it) }
+        val wasDateRangeMode = cur.filterState.fromDate.isNotBlank() || cur.filterState.toDate.isNotBlank()
+        val allSelected = !wasDateRangeMode && all.all { cur.filterState.activeMonths.contains(it) }
         val next = if (allSelected) {
             setOf(all.last())
         } else {
@@ -1329,7 +1481,11 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         }
         _uiState.update { state ->
             state.copy(
-                filterState = state.filterState.copy(activeMonths = next),
+                filterState = state.filterState.copy(
+                    activeMonths = next,
+                    fromDate = "",
+                    toDate = ""
+                ),
                 activePresetId = null
             )
         }
@@ -1519,6 +1675,365 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
             uiState = _uiState.value,
             executiveSummary = executiveSummary
         )
+    }
+
+    fun buildMorningBriefingSummary(
+        executiveSummary: ExecutiveDashboardSummary
+    ): com.example.domain.MorningBriefingSummary {
+        val currentState = _uiState.value
+        return com.example.domain.MorningBriefingEngine.buildSummary(
+            allTransactions = cachedTransactions,
+            allMasterOutlets = cachedMasterOutlets,
+            uiState = currentState,
+            executiveSummary = executiveSummary,
+            sentSalesmenToday = currentState.morningBriefingSentToday,
+            selectedRayonBySalesman = currentState.morningBriefingRayonBySalesman
+        )
+    }
+
+    fun setMorningBriefingNote(note: String) {
+        _uiState.update { it.copy(morningBriefingNote = note) }
+        viewModelScope.launch {
+            repository.saveMorningBriefingNote(note)
+        }
+    }
+
+    fun setMorningBriefingSalesmanRayon(salesmanName: String, rayon: String) {
+        val cleanSm = salesmanName.trim()
+        if (cleanSm.isEmpty()) return
+        _uiState.update { cur ->
+            val updated = cur.morningBriefingRayonBySalesman.toMutableMap()
+            if (rayon.isBlank()) updated.remove(cleanSm) else updated[cleanSm] = rayon.trim()
+            cur.copy(morningBriefingRayonBySalesman = updated)
+        }
+    }
+
+    fun toggleMorningBriefingSent(salesmanName: String) {
+        val cleanSm = salesmanName.trim()
+        if (cleanSm.isEmpty()) return
+        viewModelScope.launch {
+            val todayKey = com.example.domain.MorningBriefingEngine.todayDateKey()
+            val cur = _uiState.value.morningBriefingSentToday
+            val updated = if (cur.any { it.equals(cleanSm, ignoreCase = true) }) {
+                cur.filterNot { it.equals(cleanSm, ignoreCase = true) }.toSet()
+            } else {
+                cur + cleanSm
+            }
+            _uiState.update { it.copy(morningBriefingSentToday = updated) }
+            repository.saveMorningBriefingSentToday(todayKey, updated)
+        }
+    }
+
+    fun resetMorningBriefingSentToday() {
+        viewModelScope.launch {
+            val todayKey = com.example.domain.MorningBriefingEngine.todayDateKey()
+            _uiState.update {
+                it.copy(
+                    morningBriefingSentToday = emptySet(),
+                    snackbarMessage = "Status kirim briefing hari ini direset"
+                )
+            }
+            repository.saveMorningBriefingSentToday(todayKey, emptySet())
+        }
+    }
+
+    private suspend fun markMorningBriefingSentInternal(salesmanName: String) {
+        val cleanSm = salesmanName.trim()
+        if (cleanSm.isEmpty()) return
+        val todayKey = com.example.domain.MorningBriefingEngine.todayDateKey()
+        val updated = _uiState.value.morningBriefingSentToday + cleanSm
+        _uiState.update { it.copy(morningBriefingSentToday = updated) }
+        repository.saveMorningBriefingSentToday(todayKey, updated)
+    }
+
+    fun sendMorningBriefingPoster(card: com.example.domain.SalesmanBriefingCardData) {
+        if (_uiState.value.morningBriefingSendingSalesman != null) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(morningBriefingSendingSalesman = card.salesmanName) }
+            try {
+                val note = _uiState.value.morningBriefingNote.trim()
+                val posterFile = withContext(Dispatchers.IO) {
+                    com.example.domain.SalesmanDailyTargetPosterRenderer.renderPosterPng(
+                        outputDir = repository.getExportsDir(),
+                        payload = card.dailyTargetPayload,
+                        supervisorNote = note
+                    )
+                }
+                val caption = com.example.domain.SalesmanDailyTargetPosterRenderer.buildWhatsAppCaption(
+                    payload = card.dailyTargetPayload,
+                    supervisorNote = note
+                )
+                repository.shareAutoGridToWhatsApp(
+                    gridPngFile = posterFile,
+                    captionText = caption,
+                    subject = "Briefing Pagi ${card.salesmanName}",
+                    chooserTitle = "Kirim Poster Briefing Pagi ke WhatsApp"
+                )
+                markMorningBriefingSentInternal(card.salesmanName)
+                repository.saveSalesmanReportLog(
+                    SalesmanReportLogEntity(
+                        scopeType = "SINGLE",
+                        salesmanName = card.salesmanName,
+                        reportFormat = "BRIEFING_POSTER",
+                        title = if (card.selectedRayon.isNotBlank()) {
+                            "Briefing Pagi Poster · ${card.salesmanName} (${card.selectedRayon})"
+                        } else {
+                            "Briefing Pagi Poster · ${card.salesmanName}"
+                        },
+                        periodSummary = "${card.callOutletCount} Toko · ${card.periodLabel}",
+                        sectionsCsv = "MORNING_BRIEFING_POSTER",
+                        supervisorNote = note,
+                        omsetValue = card.targetOmsetRp,
+                        cartonValue = 0.0,
+                        oaCount = card.oaCount,
+                        notYetCount = card.zeroOrderCount
+                    )
+                )
+                _uiState.update {
+                    it.copy(
+                        morningBriefingSendingSalesman = null,
+                        snackbarMessage = "Poster Briefing ${card.salesmanName} (${card.callOutletCount} toko prioritas) siap dikirim"
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        morningBriefingSendingSalesman = null,
+                        snackbarMessage = "Gagal buat poster briefing: ${e.message ?: "error"}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun sendMorningBriefingText(card: com.example.domain.SalesmanBriefingCardData) {
+        if (_uiState.value.morningBriefingSendingSalesman != null) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(morningBriefingSendingSalesman = card.salesmanName) }
+            try {
+                val note = _uiState.value.morningBriefingNote.trim()
+                val text = withContext(Dispatchers.Default) {
+                    com.example.domain.MorningBriefingEngine.formatSalesmanWhatsAppText(
+                        card = card,
+                        supervisorNote = note
+                    )
+                }
+                repository.sharePlainText(
+                    subject = "Briefing Pagi ${card.salesmanName}",
+                    text = text
+                )
+                markMorningBriefingSentInternal(card.salesmanName)
+                repository.saveSalesmanReportLog(
+                    SalesmanReportLogEntity(
+                        scopeType = "SINGLE",
+                        salesmanName = card.salesmanName,
+                        reportFormat = "BRIEFING_WA",
+                        title = if (card.selectedRayon.isNotBlank()) {
+                            "Briefing Pagi WA · ${card.salesmanName} (${card.selectedRayon})"
+                        } else {
+                            "Briefing Pagi WA · ${card.salesmanName}"
+                        },
+                        periodSummary = "${card.callOutletCount} Toko · ${card.periodLabel}",
+                        sectionsCsv = "MORNING_BRIEFING_WA",
+                        supervisorNote = note,
+                        omsetValue = card.targetOmsetRp,
+                        cartonValue = 0.0,
+                        oaCount = card.oaCount,
+                        notYetCount = card.zeroOrderCount
+                    )
+                )
+                _uiState.update {
+                    it.copy(
+                        morningBriefingSendingSalesman = null,
+                        snackbarMessage = "Teks Briefing WA ${card.salesmanName} siap dikirim"
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        morningBriefingSendingSalesman = null,
+                        snackbarMessage = "Gagal bagikan briefing WA: ${e.message ?: "error"}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun shareTeamMorningBriefingRecap(summary: com.example.domain.MorningBriefingSummary) {
+        viewModelScope.launch {
+            try {
+                val note = _uiState.value.morningBriefingNote.trim()
+                val text = withContext(Dispatchers.Default) {
+                    com.example.domain.MorningBriefingEngine.formatTeamBriefingRecapWhatsApp(
+                        summary = summary,
+                        supervisorNote = note
+                    )
+                }
+                repository.sharePlainText(
+                    subject = "Rekap Briefing Pagi Tim · ${summary.dateDisplay}",
+                    text = text
+                )
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(snackbarMessage = "Gagal bagikan rekap tim: ${e.message ?: "error"}")
+                }
+            }
+        }
+    }
+
+    fun openDailyHub(tab: com.example.domain.DailyHubTab) {
+        _uiState.update { it.copy(dailyHubTab = tab) }
+        selectTab(AppTab.MORNING_BRIEFING)
+    }
+
+    fun setDailyHubTab(tab: com.example.domain.DailyHubTab) {
+        _uiState.update { it.copy(dailyHubTab = tab) }
+    }
+
+    fun buildEveningRecapSummary(
+        executiveSummary: ExecutiveDashboardSummary,
+        morningBriefingSummary: com.example.domain.MorningBriefingSummary
+    ): com.example.domain.EveningRecapSummary {
+        val currentState = _uiState.value
+        return com.example.domain.EveningRecapEngine.buildSummary(
+            uiState = currentState,
+            executiveSummary = executiveSummary,
+            morningBriefingSummary = morningBriefingSummary,
+            isSentToday = currentState.eveningRecapSentToday
+        )
+    }
+
+    fun setEveningRecapNote(note: String) {
+        _uiState.update { it.copy(eveningRecapNote = note) }
+        viewModelScope.launch {
+            repository.saveEveningRecapNote(note)
+        }
+    }
+
+    fun setEveningRecapOptions(options: com.example.domain.EveningRecapOptions) {
+        _uiState.update { it.copy(eveningRecapOptions = options) }
+    }
+
+    fun toggleEveningRecapSentToday() {
+        viewModelScope.launch {
+            val todayKey = com.example.domain.MorningBriefingEngine.todayDateKey()
+            val next = !_uiState.value.eveningRecapSentToday
+            _uiState.update { it.copy(eveningRecapSentToday = next) }
+            repository.saveEveningRecapSentToday(todayKey, next)
+        }
+    }
+
+    fun sendEveningRecapWhatsAppText(summary: com.example.domain.EveningRecapSummary) {
+        if (_uiState.value.isSendingEveningRecap) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSendingEveningRecap = true) }
+            try {
+                val note = _uiState.value.eveningRecapNote.trim()
+                val options = _uiState.value.eveningRecapOptions
+                val text = withContext(Dispatchers.Default) {
+                    com.example.domain.EveningRecapEngine.formatBossWhatsAppText(
+                        summary = summary,
+                        supervisorNote = note,
+                        options = options
+                    )
+                }
+                repository.sharePlainText(
+                    subject = "Laporan Evaluasi Sore · ${summary.dateDisplay}",
+                    text = text
+                )
+                val todayKey = com.example.domain.MorningBriefingEngine.todayDateKey()
+                repository.saveEveningRecapSentToday(todayKey, true)
+                repository.saveSalesmanReportLog(
+                    SalesmanReportLogEntity(
+                        scopeType = "ALL_TEAM",
+                        salesmanName = "SEMUA TIM",
+                        reportFormat = "EVENING_RECAP_WA",
+                        title = "Evaluasi Sore Atasan (Teks WA) · ${summary.dateDisplay}",
+                        periodSummary = "${summary.periodLabel} · ${summary.totalSalesmen} Salesman",
+                        sectionsCsv = "EVENING_BOSS_RECAP_WA",
+                        supervisorNote = note,
+                        omsetValue = summary.mtdOmsetRp,
+                        cartonValue = summary.cartonTotal,
+                        oaCount = summary.oaCount,
+                        notYetCount = summary.behindSalesmenCount
+                    )
+                )
+                _uiState.update {
+                    it.copy(
+                        isSendingEveningRecap = false,
+                        eveningRecapSentToday = true,
+                        snackbarMessage = "Laporan Evaluasi Sore (Teks WA) siap dikirim ke Atasan"
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isSendingEveningRecap = false,
+                        snackbarMessage = "Gagal kirim teks Evaluasi Sore: ${e.message ?: "error"}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun sendEveningRecapPosterPng(summary: com.example.domain.EveningRecapSummary) {
+        if (_uiState.value.isSendingEveningRecap) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSendingEveningRecap = true) }
+            try {
+                val note = _uiState.value.eveningRecapNote.trim()
+                val options = _uiState.value.eveningRecapOptions
+                val posterFile = withContext(Dispatchers.IO) {
+                    com.example.domain.EveningRecapPosterRenderer.renderPosterPng(
+                        outputDir = repository.getExportsDir(),
+                        summary = summary,
+                        supervisorNote = note,
+                        options = options
+                    )
+                }
+                val caption = com.example.domain.EveningRecapEngine.buildPosterCaption(
+                    summary = summary,
+                    supervisorNote = note
+                )
+                repository.shareAutoGridToWhatsApp(
+                    gridPngFile = posterFile,
+                    captionText = caption,
+                    subject = "Poster Evaluasi Sore · ${summary.dateDisplay}",
+                    chooserTitle = "Kirim Poster Evaluasi Sore ke WhatsApp Atasan"
+                )
+                val todayKey = com.example.domain.MorningBriefingEngine.todayDateKey()
+                repository.saveEveningRecapSentToday(todayKey, true)
+                repository.saveSalesmanReportLog(
+                    SalesmanReportLogEntity(
+                        scopeType = "ALL_TEAM",
+                        salesmanName = "SEMUA TIM",
+                        reportFormat = "EVENING_RECAP_POSTER",
+                        title = "Evaluasi Sore Atasan (Poster PNG) · ${summary.dateDisplay}",
+                        periodSummary = "${summary.periodLabel} · ${summary.totalSalesmen} Salesman",
+                        sectionsCsv = "EVENING_BOSS_RECAP_POSTER",
+                        supervisorNote = note,
+                        omsetValue = summary.mtdOmsetRp,
+                        cartonValue = summary.cartonTotal,
+                        oaCount = summary.oaCount,
+                        notYetCount = summary.behindSalesmenCount
+                    )
+                )
+                _uiState.update {
+                    it.copy(
+                        isSendingEveningRecap = false,
+                        eveningRecapSentToday = true,
+                        snackbarMessage = "Poster Eksekutif Evaluasi Sore siap dikirim ke Atasan"
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isSendingEveningRecap = false,
+                        snackbarMessage = "Gagal buat poster Evaluasi Sore: ${e.message ?: "error"}"
+                    )
+                }
+            }
+        }
     }
 
     fun buildSalesmanReportPayload(
@@ -1864,7 +2379,191 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
     // ===================== SALESMAN INTELLIGENCE HANDLERS =====================
 
     fun setSalesmanTab(tab: SalesmanTab) {
-        _uiState.update { it.copy(salesmanTab = tab) }
+        _uiState.update {
+            it.copy(
+                salesmanTab = tab,
+                selectedSalesmanNames = if (tab != SalesmanTab.SALESMAN) emptySet() else it.selectedSalesmanNames,
+                showSelectedSalesmenPage = if (tab != SalesmanTab.SALESMAN) false else it.showSelectedSalesmenPage
+            )
+        }
+    }
+
+    fun setSalesmanViewMode(mode: SalesmanViewMode) {
+        _uiState.update { it.copy(salesmanViewMode = mode) }
+    }
+
+    fun startSalesmanSelection(salesmanName: String) {
+        _uiState.update { cur ->
+            cur.copy(selectedSalesmanNames = cur.selectedSalesmanNames + salesmanName)
+        }
+    }
+
+    fun toggleSalesmanSelection(salesmanName: String) {
+        _uiState.update { cur ->
+            val next = if (salesmanName in cur.selectedSalesmanNames) {
+                cur.selectedSalesmanNames - salesmanName
+            } else {
+                cur.selectedSalesmanNames + salesmanName
+            }
+            cur.copy(
+                selectedSalesmanNames = next,
+                showSelectedSalesmenPage = if (next.isEmpty()) false else cur.showSelectedSalesmenPage
+            )
+        }
+    }
+
+    fun selectAllOrClearSalesmen(visibleNames: List<String>) {
+        _uiState.update { cur ->
+            val allSelected = visibleNames.isNotEmpty() && visibleNames.all { it in cur.selectedSalesmanNames }
+            val next = if (allSelected) emptySet() else visibleNames.toSet()
+            cur.copy(
+                selectedSalesmanNames = next,
+                showSelectedSalesmenPage = if (next.isEmpty()) false else cur.showSelectedSalesmenPage
+            )
+        }
+    }
+
+    fun clearSalesmanSelection() {
+        _uiState.update { cur ->
+            cur.copy(
+                selectedSalesmanNames = emptySet(),
+                showSelectedSalesmenPage = false
+            )
+        }
+    }
+
+    fun setShowSelectedSalesmenPage(show: Boolean) {
+        _uiState.update { cur ->
+            if (show && cur.selectedSalesmanNames.isEmpty()) cur
+            else cur.copy(showSelectedSalesmenPage = show)
+        }
+    }
+
+    fun shareSingleSalesmanCoachingWhatsApp(row: SalesmanPerformanceRow) {
+        viewModelScope.launch {
+            val state = _uiState.value
+            val isSinglePeriod = state.computed.salesmanPortfolioKpi.isSinglePeriodScope
+            val periodLabel = state.filterState.activeMonths.sorted().joinToString(", ")
+                .ifBlank { state.computed.allMonths.lastOrNull().orEmpty() }
+            val text = withContext(Dispatchers.Default) {
+                val followUps = state.outletFollowUps
+                val urgentOutlets = state.computed.outletRowsSemua
+                    .filter { it.salesman.equals(row.salesman, ignoreCase = true) }
+                    .map { o -> o to OutletDropRiskEngine.assess(o, followUps[o.key]) }
+                    .filter { (o, risk) -> o.isNotYet || risk.isUrgent }
+                    .sortedWith(
+                        compareByDescending<Pair<OutletMonitoringRow, com.example.domain.OutletDropRiskAssessment>> { it.second.urgencyScore }
+                            .thenBy { it.first.gapOms }
+                    )
+                    .map { it.first }
+                    .take(3)
+                SalesmanCoachingEngine.formatSingleSalesmanCoachingWhatsApp(
+                    row = row,
+                    isSinglePeriodScope = isSinglePeriod,
+                    periodLabel = periodLabel,
+                    urgentOutlets = urgentOutlets
+                )
+            }
+            repository.sharePlainText(
+                subject = "Coaching Salesman · ${row.salesman}",
+                text = text
+            )
+        }
+    }
+
+    fun shareSelectedSalesmenRankingWhatsApp(rows: List<SalesmanPerformanceRow>) {
+        if (rows.isEmpty()) return
+        viewModelScope.launch {
+            val state = _uiState.value
+            val isSinglePeriod = state.computed.salesmanPortfolioKpi.isSinglePeriodScope
+            val periodLabel = state.filterState.activeMonths.sorted().joinToString(", ")
+                .ifBlank { state.computed.allMonths.lastOrNull().orEmpty() }
+            val text = withContext(Dispatchers.Default) {
+                SalesmanCoachingEngine.formatSelectedSalesmenRankingWhatsApp(
+                    rows = rows,
+                    isSinglePeriodScope = isSinglePeriod,
+                    periodLabel = periodLabel
+                )
+            }
+            repository.sharePlainText(
+                subject = "Rekap & Coaching ${rows.size} Salesman Terpilih",
+                text = text
+            )
+        }
+    }
+
+    fun exportSelectedSalesmenCsv(rows: List<SalesmanPerformanceRow>) {
+        if (rows.isEmpty()) {
+            _uiState.update { it.copy(snackbarMessage = "Tidak ada salesman terpilih untuk diekspor") }
+            return
+        }
+        viewModelScope.launch {
+            val (headers, csvRows) = withContext(Dispatchers.Default) {
+                SalesmanCoachingEngine.buildSelectedSalesmenCsv(rows)
+            }
+            repository.exportCsvAndShare("salesman_terpilih_${rows.size}.csv", headers, csvRows)
+        }
+    }
+
+    fun jumpToSalesmanUrgentOutlets(salesmanName: String) {
+        val clean = salesmanName.trim()
+        if (clean.isEmpty() || clean == "—") return
+        val currentLocal = _uiState.value.localFilters[FilterScope.OUTLET] ?: LocalFilterState()
+        val updatedLocal = currentLocal.copy(
+            selections = currentLocal.selections + (FilterDimension.SALESMAN to setOf(clean))
+        )
+        _uiState.update { cur ->
+            cur.copy(
+                activeTab = AppTab.OUTLET,
+                localFilters = cur.localFilters + (FilterScope.OUTLET to updatedLocal),
+                outletTab = OutletTab.SEMUA,
+                outletHealthFilter = OutletHealthFilter.ALL,
+                outletSortBy = OutletSortBy.URGENCY_DESC,
+                selectedSalesmanNames = emptySet(),
+                showSelectedSalesmenPage = false,
+                snackbarMessage = "Menampilkan toko Drop & Belum Beli milik $clean"
+            )
+        }
+        recomputeDashboard(debounceMs = 0L)
+    }
+
+    fun saveQuickSalesmanCoachingActivity(
+        row: SalesmanPerformanceRow,
+        focusPoint: String,
+        note: String,
+        isDone: Boolean
+    ) {
+        viewModelScope.launch {
+            val cleanFocus = focusPoint.trim().ifBlank { "Evaluasi & Coaching Salesman" }
+            val cleanNote = note.trim()
+            val detailText = buildString {
+                append("Fokus: $cleanFocus")
+                append(" · Omset ${M245Formatters.compactRp(row.omset)}")
+                if (row.hasTarget) {
+                    append(" (Ach ${M245Formatters.pct(row.achPct)})")
+                }
+                if (row.notYetCount > 0) {
+                    append(" · ${row.notYetCount} toko belum beli")
+                }
+            }
+            val activity = DailyActivityEntity(
+                activityDate = MorningBriefingEngine.todayDateKey(),
+                activityTime = StockCardEngine.nowTimeHm(),
+                categoryCode = "COACHING_SALES",
+                categoryLabel = "Coaching Salesman",
+                title = "Coaching ${row.salesman} · $cleanFocus",
+                details = detailText,
+                resultText = cleanNote.ifBlank { "Coaching $cleanFocus selesai disampaikan ke ${row.salesman}" },
+                resultStatus = if (isDone) "SELESAI" else "TINDAK_LANJUT",
+                salesman = row.salesman,
+                rayon = row.rayonLabel.takeIf { it != "—" }.orEmpty(),
+                resultOutcome = if (isDone) "Coaching Selesai" else "Perlu Follow-Up"
+            )
+            repository.saveDailyActivity(activity)
+            _uiState.update {
+                it.copy(snackbarMessage = "Hasil coaching ${row.salesman} tersimpan ke Aktivitas Harian")
+            }
+        }
     }
 
     fun setSalesmanQuickFilter(filter: SalesmanQuickFilter) {
@@ -1945,7 +2644,13 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
     // ===================== PRODUCT INTELLIGENCE HANDLERS =====================
 
     fun setProductTab(tab: ProductTab) {
-        _uiState.update { it.copy(productTab = tab) }
+        _uiState.update {
+            it.copy(
+                productTab = tab,
+                selectedSkuKeys = if (tab != ProductTab.SKU) emptySet() else it.selectedSkuKeys,
+                showSelectedSkusPage = if (tab != ProductTab.SKU) false else it.showSelectedSkusPage
+            )
+        }
     }
 
     fun setProductViewMode(mode: ProductViewMode) {
@@ -1962,6 +2667,162 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun setProductSearchQuery(query: String) {
         _uiState.update { it.copy(productSearchQuery = query) }
+    }
+
+    fun startSkuSelection(skuKey: String) {
+        val clean = skuKey.trim()
+        if (clean.isEmpty()) return
+        _uiState.update { cur ->
+            cur.copy(selectedSkuKeys = cur.selectedSkuKeys + clean)
+        }
+    }
+
+    fun toggleSkuSelection(skuKey: String) {
+        val clean = skuKey.trim()
+        if (clean.isEmpty()) return
+        _uiState.update { cur ->
+            val updated = if (clean in cur.selectedSkuKeys) {
+                cur.selectedSkuKeys - clean
+            } else {
+                cur.selectedSkuKeys + clean
+            }
+            cur.copy(
+                selectedSkuKeys = updated,
+                showSelectedSkusPage = if (updated.isEmpty()) false else cur.showSelectedSkusPage
+            )
+        }
+    }
+
+    fun selectAllOrClearSkus(visibleKeys: List<String>) {
+        val cleanVisible = visibleKeys.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        _uiState.update { cur ->
+            val allSelected = cleanVisible.isNotEmpty() && cleanVisible.all { it in cur.selectedSkuKeys }
+            val updated = if (allSelected) emptySet() else cur.selectedSkuKeys + cleanVisible
+            cur.copy(
+                selectedSkuKeys = updated,
+                showSelectedSkusPage = if (updated.isEmpty()) false else cur.showSelectedSkusPage
+            )
+        }
+    }
+
+    fun clearSkuSelection() {
+        _uiState.update { cur ->
+            cur.copy(
+                selectedSkuKeys = emptySet(),
+                showSelectedSkusPage = false
+            )
+        }
+    }
+
+    fun setShowSelectedSkusPage(show: Boolean) {
+        _uiState.update { cur ->
+            cur.copy(
+                showSelectedSkusPage = show && cur.selectedSkuKeys.isNotEmpty()
+            )
+        }
+    }
+
+    fun shareSingleSkuPushWhatsApp(row: ProductContributionRow) {
+        viewModelScope.launch {
+            val state = _uiState.value
+            val prodLocal = state.localFilters[FilterScope.PRODUK] ?: LocalFilterState()
+            val periodLabel = state.filterState.activeMonths.sorted().joinToString(", ")
+                .ifBlank { state.computed.allMonths.lastOrNull().orEmpty() }
+            val text = withContext(Dispatchers.Default) {
+                val allowedSalesmen = cachedTransactions
+                    .asSequence()
+                    .filter { UnifiedFilterEngine.matchTransaction(it, state.filterState, prodLocal) }
+                    .map { it.salesman.trim() }
+                    .filter { it.isNotEmpty() }
+                    .toSet()
+                val detail = ProductIntelligenceEngine.buildSkuProfileDetail(
+                    skuRow = row,
+                    allRows = cachedTransactions,
+                    allMasterOutlets = cachedMasterOutlets,
+                    allowedSalesmen = allowedSalesmen,
+                    filterState = state.filterState,
+                    productLocal = prodLocal
+                )
+                ProductPushEngine.formatSingleSkuPushWhatsApp(
+                    row = row,
+                    periodLabel = periodLabel,
+                    unboughtOutlets = detail.unboughtOutlets
+                )
+            }
+            repository.sharePlainText(
+                subject = "Dorongan Jualan SKU · ${row.product}",
+                text = text
+            )
+        }
+    }
+
+    fun shareSelectedSkusPushWhatsApp(rows: List<ProductContributionRow>) {
+        if (rows.isEmpty()) return
+        viewModelScope.launch {
+            val state = _uiState.value
+            val periodLabel = state.filterState.activeMonths.sorted().joinToString(", ")
+                .ifBlank { state.computed.allMonths.lastOrNull().orEmpty() }
+            val text = withContext(Dispatchers.Default) {
+                ProductPushEngine.formatSelectedSkusPushWhatsApp(
+                    rows = rows,
+                    periodLabel = periodLabel
+                )
+            }
+            repository.sharePlainText(
+                subject = "Paket Dorongan ${rows.size} SKU Terpilih",
+                text = text
+            )
+        }
+    }
+
+    fun exportSelectedSkusCsv(rows: List<ProductContributionRow>) {
+        if (rows.isEmpty()) {
+            _uiState.update { it.copy(snackbarMessage = "Tidak ada SKU terpilih untuk diekspor") }
+            return
+        }
+        viewModelScope.launch {
+            val (headers, csvRows) = withContext(Dispatchers.Default) {
+                ProductPushEngine.buildSelectedSkusCsv(rows)
+            }
+            repository.exportCsvAndShare("sku_terpilih_${rows.size}.csv", headers, csvRows)
+        }
+    }
+
+    fun saveQuickSkuPushActivity(
+        row: ProductContributionRow,
+        focusPoint: String,
+        note: String,
+        isDone: Boolean
+    ) {
+        viewModelScope.launch {
+            val cleanFocus = focusPoint.trim().ifBlank { "Dorong Distribusi / Buka OA" }
+            val cleanNote = note.trim()
+            val basisLabel = if (row.usesDmpBasis) "DMP" else "OA"
+            val detailText = buildString {
+                append("Fokus: $cleanFocus")
+                if (row.pcode.isNotBlank()) append(" · PCode ${row.pcode}")
+                append(" · Omset ${M245Formatters.compactRp(row.omset)}")
+                append(" · Penetrasi $basisLabel ${M245Formatters.pct(row.penetrationPct)} (${row.oaCount} OA)")
+                if (row.returnPct > 0.0) {
+                    append(" · Retur ${M245Formatters.pct(row.returnPct)}")
+                }
+            }
+            val activity = DailyActivityEntity(
+                activityDate = MorningBriefingEngine.todayDateKey(),
+                activityTime = StockCardEngine.nowTimeHm(),
+                categoryCode = "DORONG_PRODUK",
+                categoryLabel = "Dorongan Produk",
+                title = "Dorong ${row.product} · $cleanFocus",
+                details = detailText,
+                resultText = cleanNote.ifBlank { "Instruksi dorongan ${row.product} ($cleanFocus) disampaikan ke tim salesman" },
+                resultStatus = if (isDone) "SELESAI" else "TINDAK_LANJUT",
+                resultOutcome = if (isDone) "Instruksi Tersampaikan" else "Perlu Kawal Distribusi"
+            )
+            repository.saveDailyActivity(activity)
+            _uiState.update {
+                it.copy(snackbarMessage = "Instruksi dorongan ${row.product} tersimpan ke Aktivitas Harian")
+            }
+        }
     }
 
     fun openSkuProfile(row: ProductContributionRow) {
@@ -2131,6 +2992,202 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
             repository.saveOutletFollowUp(entity)
             _uiState.update {
                 it.copy(snackbarMessage = "Catatan kunjungan tersimpan untuk ${profile.name}")
+            }
+        }
+    }
+
+    fun saveQuickOutletAction(
+        row: OutletMonitoringRow,
+        status: OutletFollowUpStatus,
+        isPriority: Boolean,
+        note: String,
+        alsoLogToDailyActivity: Boolean
+    ) {
+        viewModelScope.launch {
+            val existing = _uiState.value.outletFollowUps[row.key]
+            val effectivePriority = isPriority || status == OutletFollowUpStatus.PRIORITAS
+            val cleanNote = note.trim()
+            val entity = OutletFollowUpEntity(
+                outletKey = row.key,
+                outletNo = row.outletNo,
+                outletName = row.name,
+                salesman = row.salesman,
+                status = status.code,
+                isPriority = effectivePriority,
+                note = cleanNote,
+                nextVisitDate = existing?.nextVisitDate.orEmpty()
+            )
+            repository.saveOutletFollowUp(entity)
+
+            if (alsoLogToDailyActivity) {
+                val risk = OutletDropRiskEngine.assess(row, entity)
+                val actStatus = when (status) {
+                    OutletFollowUpStatus.SELESAI, OutletFollowUpStatus.DIKUNJUNGI -> "SELESAI"
+                    else -> "TINDAK_LANJUT"
+                }
+                val activity = DailyActivityEntity(
+                    activityDate = MorningBriefingEngine.todayDateKey(),
+                    activityTime = StockCardEngine.nowTimeHm(),
+                    categoryCode = "SUPERVISOR_CALL",
+                    categoryLabel = "Kunjungan Outlet",
+                    title = "Follow-Up ${row.name}",
+                    details = buildString {
+                        append(risk.primaryReason)
+                        if (row.gapOms < 0.0) {
+                            append(" · Gap ${M245Formatters.compactRp(row.gapOms, false)}")
+                        }
+                    },
+                    resultText = cleanNote.ifBlank { "Status kunjungan: ${status.label}" },
+                    resultStatus = actStatus,
+                    salesman = row.salesman.takeIf { it != "—" }.orEmpty(),
+                    outletKey = row.key,
+                    outletName = row.name,
+                    outletChannel = row.channel.takeIf { it != "—" }.orEmpty(),
+                    rayon = row.rayon.takeIf { it != "—" }.orEmpty(),
+                    resultOutcome = status.label
+                )
+                repository.saveDailyActivity(activity)
+            }
+
+            _uiState.update {
+                it.copy(
+                    snackbarMessage = if (alsoLogToDailyActivity) {
+                        "${row.name} tersimpan (${status.label}) & masuk Aktivitas Harian"
+                    } else {
+                        "${row.name} diperbarui (${status.label})"
+                    }
+                )
+            }
+        }
+    }
+
+    // ── Multi-Select Outlet Mode & Bulk Actions ──────────────────────────────
+
+    fun startOutletSelection(outletKey: String) {
+        _uiState.update { cur ->
+            cur.copy(selectedOutletKeys = cur.selectedOutletKeys + outletKey)
+        }
+    }
+
+    fun toggleOutletSelection(outletKey: String) {
+        _uiState.update { cur ->
+            val next = if (outletKey in cur.selectedOutletKeys) {
+                cur.selectedOutletKeys - outletKey
+            } else {
+                cur.selectedOutletKeys + outletKey
+            }
+            cur.copy(
+                selectedOutletKeys = next,
+                showSelectedOutletsPage = if (next.isEmpty()) false else cur.showSelectedOutletsPage,
+                showBulkOutletStatusDialog = if (next.isEmpty()) false else cur.showBulkOutletStatusDialog
+            )
+        }
+    }
+
+    fun selectAllOrClearOutlets(visibleKeys: List<String>) {
+        if (visibleKeys.isEmpty()) return
+        _uiState.update { cur ->
+            val allSelected = visibleKeys.all { it in cur.selectedOutletKeys }
+            val next = if (allSelected) emptySet() else (cur.selectedOutletKeys + visibleKeys)
+            cur.copy(
+                selectedOutletKeys = next,
+                showSelectedOutletsPage = if (next.isEmpty()) false else cur.showSelectedOutletsPage
+            )
+        }
+    }
+
+    fun clearOutletSelection() {
+        _uiState.update {
+            it.copy(
+                selectedOutletKeys = emptySet(),
+                showSelectedOutletsPage = false,
+                showBulkOutletStatusDialog = false
+            )
+        }
+    }
+
+    fun setShowSelectedOutletsPage(show: Boolean) {
+        _uiState.update { cur ->
+            if (show && cur.selectedOutletKeys.isEmpty()) cur
+            else cur.copy(showSelectedOutletsPage = show)
+        }
+    }
+
+    fun setShowBulkOutletStatusDialog(show: Boolean) {
+        _uiState.update { cur ->
+            if (show && cur.selectedOutletKeys.isEmpty()) cur
+            else cur.copy(showBulkOutletStatusDialog = show)
+        }
+    }
+
+    fun applyBulkOutletFollowUp(
+        rows: List<OutletMonitoringRow>,
+        status: OutletFollowUpStatus,
+        isPriority: Boolean,
+        note: String
+    ) {
+        if (rows.isEmpty()) return
+        viewModelScope.launch {
+            val cleanNote = note.trim()
+            val effectivePriority = isPriority || status == OutletFollowUpStatus.PRIORITAS
+            val existingMap = _uiState.value.outletFollowUps
+            rows.forEach { row ->
+                val prev = existingMap[row.key]
+                val mergedNote = when {
+                    cleanNote.isBlank() -> prev?.note.orEmpty()
+                    prev?.note.isNullOrBlank() -> cleanNote
+                    prev!!.note.contains(cleanNote, ignoreCase = true) -> prev.note
+                    else -> "${prev.note} · $cleanNote"
+                }
+                repository.saveOutletFollowUp(
+                    OutletFollowUpEntity(
+                        outletKey = row.key,
+                        outletNo = row.outletNo,
+                        outletName = row.name,
+                        salesman = row.salesman,
+                        status = status.code,
+                        isPriority = effectivePriority,
+                        note = mergedNote,
+                        nextVisitDate = prev?.nextVisitDate.orEmpty()
+                    )
+                )
+            }
+            _uiState.update {
+                it.copy(
+                    showBulkOutletStatusDialog = false,
+                    snackbarMessage = "${rows.size} outlet diperbarui (${status.label}${if (effectivePriority) " · Prioritas" else ""})"
+                )
+            }
+        }
+    }
+
+    fun shareSingleOutletInstructionWhatsApp(row: OutletMonitoringRow) {
+        viewModelScope.launch {
+            try {
+                val state = _uiState.value
+                val followUp = state.outletFollowUps[row.key]
+                val periodLabel = when {
+                    state.filterState.fromDate.isNotBlank() || state.filterState.toDate.isNotBlank() ->
+                        FilterStateCodec.formatDateRangeChip(state.filterState.fromDate, state.filterState.toDate)
+                    state.filterState.activeMonths.isNotEmpty() ->
+                        M245Formatters.formatActivePeriodsSummary(state.filterState.activeMonths)
+                    else -> ""
+                }
+                val text = withContext(Dispatchers.Default) {
+                    OutletDropRiskEngine.formatSalesmanOutletFollowUpWhatsApp(
+                        row = row,
+                        followUp = followUp,
+                        periodLabel = periodLabel
+                    )
+                }
+                repository.sharePlainText(
+                    subject = "Tindak Lanjut ${row.name} (${row.salesman})",
+                    text = text
+                )
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(snackbarMessage = "Gagal bagikan instruksi WA: ${e.message ?: "error"}")
+                }
             }
         }
     }
@@ -2434,6 +3491,185 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun quickCycleInsightStatus(item: BusinessInsightItem) {
+        viewModelScope.launch {
+            val nextStatus = when (item.status) {
+                InsightActionStatus.OPEN -> InsightActionStatus.IN_PROGRESS
+                InsightActionStatus.IN_PROGRESS -> InsightActionStatus.DONE
+                InsightActionStatus.DONE, InsightActionStatus.DISMISSED -> InsightActionStatus.OPEN
+            }
+            repository.saveInsightAction(
+                InsightActionEntity(
+                    insightKey = item.key,
+                    category = item.category.code,
+                    severity = item.severity.code,
+                    title = item.title,
+                    status = nextStatus.code,
+                    note = item.note
+                )
+            )
+            _uiState.update {
+                it.copy(snackbarMessage = "Status insight diubah ke ${nextStatus.label}")
+            }
+        }
+    }
+
+    fun startInsightSelection(key: String) {
+        val clean = key.trim()
+        if (clean.isEmpty()) return
+        _uiState.update { cur ->
+            cur.copy(selectedInsightKeys = cur.selectedInsightKeys + clean)
+        }
+    }
+
+    fun toggleInsightSelection(key: String) {
+        val clean = key.trim()
+        if (clean.isEmpty()) return
+        _uiState.update { cur ->
+            val updated = if (clean in cur.selectedInsightKeys) {
+                cur.selectedInsightKeys - clean
+            } else {
+                cur.selectedInsightKeys + clean
+            }
+            cur.copy(
+                selectedInsightKeys = updated,
+                showSelectedInsightsPage = if (updated.isEmpty()) false else cur.showSelectedInsightsPage,
+                showBulkInsightStatusDialog = if (updated.isEmpty()) false else cur.showBulkInsightStatusDialog
+            )
+        }
+    }
+
+    fun selectAllOrClearInsights(visibleKeys: List<String>) {
+        val cleanVisible = visibleKeys.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        _uiState.update { cur ->
+            val allSelected = cleanVisible.isNotEmpty() && cleanVisible.all { it in cur.selectedInsightKeys }
+            val updated = if (allSelected) emptySet() else cur.selectedInsightKeys + cleanVisible
+            cur.copy(
+                selectedInsightKeys = updated,
+                showSelectedInsightsPage = if (updated.isEmpty()) false else cur.showSelectedInsightsPage,
+                showBulkInsightStatusDialog = if (updated.isEmpty()) false else cur.showBulkInsightStatusDialog
+            )
+        }
+    }
+
+    fun clearInsightSelection() {
+        _uiState.update { cur ->
+            cur.copy(
+                selectedInsightKeys = emptySet(),
+                showSelectedInsightsPage = false,
+                showBulkInsightStatusDialog = false
+            )
+        }
+    }
+
+    fun setShowSelectedInsightsPage(show: Boolean) {
+        _uiState.update { cur ->
+            cur.copy(showSelectedInsightsPage = show && cur.selectedInsightKeys.isNotEmpty())
+        }
+    }
+
+    fun setShowBulkInsightStatusDialog(show: Boolean) {
+        _uiState.update { cur ->
+            cur.copy(showBulkInsightStatusDialog = show && cur.selectedInsightKeys.isNotEmpty())
+        }
+    }
+
+    fun bulkUpdateInsightStatus(
+        items: List<BusinessInsightItem>,
+        status: InsightActionStatus,
+        note: String
+    ) {
+        if (items.isEmpty()) return
+        viewModelScope.launch {
+            val cleanNote = note.trim()
+            for (item in items) {
+                repository.saveInsightAction(
+                    InsightActionEntity(
+                        insightKey = item.key,
+                        category = item.category.code,
+                        severity = item.severity.code,
+                        title = item.title,
+                        status = status.code,
+                        note = cleanNote.ifBlank { item.note }
+                    )
+                )
+            }
+            _uiState.update {
+                it.copy(
+                    showBulkInsightStatusDialog = false,
+                    snackbarMessage = "${items.size} insight diubah ke ${status.label}"
+                )
+            }
+        }
+    }
+
+    fun shareSelectedInsightsBriefingWhatsApp(items: List<BusinessInsightItem>) {
+        if (items.isEmpty()) return
+        viewModelScope.launch {
+            val state = _uiState.value
+            val periodLabel = state.filterState.activeMonths
+                .sortedWith { a, b -> M245AnalyticsEngine.comparePeriods(a, b) }
+                .takeLast(3)
+                .joinToString(", ") { M245Formatters.formatMonthLabel(it) }
+            val text = withContext(Dispatchers.Default) {
+                InsightShareFormatter.formatSelectedBriefingWhatsApp(
+                    items = items,
+                    periodLabel = periodLabel
+                )
+            }
+            repository.sharePlainText("Briefing ${items.size} Insight Terpilih · M245", text)
+        }
+    }
+
+    fun exportSelectedInsightsCsv(items: List<BusinessInsightItem>) {
+        if (items.isEmpty()) {
+            _uiState.update { it.copy(snackbarMessage = "Tidak ada insight terpilih untuk diekspor") }
+            return
+        }
+        viewModelScope.launch {
+            val (headers, rows) = withContext(Dispatchers.Default) {
+                InsightShareFormatter.buildSelectedCsv(items)
+            }
+            repository.exportCsvAndShare("insight_terpilih_${items.size}.csv", headers, rows)
+        }
+    }
+
+    fun saveQuickInsightDailyActivity(
+        item: BusinessInsightItem,
+        note: String,
+        markDone: Boolean
+    ) {
+        viewModelScope.launch {
+            val cleanNote = note.trim()
+            val activity = DailyActivityEntity(
+                activityDate = MorningBriefingEngine.todayDateKey(),
+                activityTime = StockCardEngine.nowTimeHm(),
+                categoryCode = "TINDAK_INSIGHT",
+                categoryLabel = "Tindak Lanjut Insight",
+                title = "[${item.category.label}] ${item.title}",
+                details = "Dampak: ${item.metricBadge} · ${item.recommendation}",
+                resultText = cleanNote.ifBlank { "Tindak lanjut insight ${item.title} telah dicatat" },
+                resultStatus = if (markDone) "SELESAI" else "TINDAK_LANJUT",
+                resultOutcome = if (markDone) "Insight Selesai" else "Sedang Diproses"
+            )
+            repository.saveDailyActivity(activity)
+            val nextStatus = if (markDone) InsightActionStatus.DONE else InsightActionStatus.IN_PROGRESS
+            repository.saveInsightAction(
+                InsightActionEntity(
+                    insightKey = item.key,
+                    category = item.category.code,
+                    severity = item.severity.code,
+                    title = item.title,
+                    status = nextStatus.code,
+                    note = cleanNote.ifBlank { item.note }
+                )
+            )
+            _uiState.update {
+                it.copy(snackbarMessage = "Tindak lanjut insight tersimpan ke Aktivitas Harian (${nextStatus.label})")
+            }
+        }
+    }
+
     fun shareSingleInsightWhatsApp(item: BusinessInsightItem) {
         viewModelScope.launch {
             val text = withContext(Dispatchers.Default) {
@@ -2609,6 +3845,8 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         _uiState.update { it.copy(dbImportInspection = null) }
     }
 
+    private var navigateToDataAfterDbImport = false
+
     fun executeDatabaseImport(
         mode: DbImportMode,
         categories: Set<DbImportCategory>
@@ -2618,10 +3856,12 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
             _uiState.update { it.copy(snackbarMessage = "Pilih minimal 1 bagian data untuk diimpor") }
             return
         }
+        val shouldOpenData = navigateToDataAfterDbImport
         viewModelScope.launch {
             _uiState.update { it.copy(isImporting = true) }
             try {
                 val log = repository.executeDatabaseImport(inspection, mode, categories)
+                navigateToDataAfterDbImport = false
                 val summaryParts = buildList {
                     if (log.transactionCount > 0) add("${log.transactionCount} transaksi")
                     if (log.outletCount > 0) add("${log.outletCount} outlet")
@@ -2629,14 +3869,19 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                         add("${log.configCount + log.settingCount} setelan/aturan")
                     }
                 }.joinToString(", ")
+                val updatedHealth = runCatching { repository.inspectDatabaseStorageHealth() }
+                    .getOrDefault(_uiState.value.dbStorageHealth)
                 _uiState.update {
                     it.copy(
                         isImporting = false,
                         dbImportInspection = null,
-                        snackbarMessage = "Impor DB (${mode.label}) selesai: $summaryParts"
+                        dbStorageHealth = updatedHealth,
+                        activeTab = if (shouldOpenData) AppTab.DATA else it.activeTab,
+                        snackbarMessage = "Impor DB (${mode.label}) selesai: ${summaryParts.ifBlank { "data diperbarui" }}"
                     )
                 }
             } catch (e: Exception) {
+                navigateToDataAfterDbImport = false
                 _uiState.update {
                     it.copy(
                         isImporting = false,
@@ -2645,6 +3890,296 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                 }
             }
         }
+    }
+
+    // ── Android Share Receiver & Open-With Intake ────────────────────────────
+
+    fun handleIncomingShare(payload: IncomingShareIntentPayload) {
+        if (!payload.hasContent) return
+        // Clean up any previous unconsumed batch staging files
+        _uiState.value.pendingShareBatch?.let { prev ->
+            repository.cleanupStagedShareFiles(prev.items.map { it.stagedFilePath })
+        }
+
+        val initialMode = if (payload.uris.isEmpty() && payload.sharedText.isNotBlank()) {
+            ShareReceiverMode.FIELD_MEDIA
+        } else {
+            ShareReceiverMode.DATA_FILES
+        }
+
+        _uiState.update {
+            it.copy(
+                pendingShareBatch = PendingShareBatch(
+                    batchId = payload.batchId,
+                    isScanning = payload.uris.isNotEmpty(),
+                    mode = initialMode,
+                    items = emptyList(),
+                    sharedText = payload.sharedText,
+                    sharedSubject = payload.sharedSubject,
+                    statusMessage = if (payload.uris.isNotEmpty()) {
+                        "Memindai ${payload.uris.size} lampiran masuk…"
+                    } else {
+                        ""
+                    }
+                )
+            )
+        }
+
+        if (payload.uris.isEmpty()) return
+
+        viewModelScope.launch {
+            val staged = repository.stageAndClassifySharedUris(payload.uris, payload.mimeType)
+            val allPhotosOnly = staged.isNotEmpty() && staged.all { it.isFieldPhoto }
+            val resolvedMode = if (allPhotosOnly) ShareReceiverMode.FIELD_MEDIA else ShareReceiverMode.DATA_FILES
+            _uiState.update { cur ->
+                if (cur.pendingShareBatch?.batchId != payload.batchId) cur
+                else cur.copy(
+                    pendingShareBatch = cur.pendingShareBatch.copy(
+                        isScanning = false,
+                        mode = resolvedMode,
+                        items = staged,
+                        statusMessage = ""
+                    )
+                )
+            }
+        }
+    }
+
+    fun updateStagedShareTarget(itemId: String, newTarget: ShareImportTarget) {
+        _uiState.update { cur ->
+            val batch = cur.pendingShareBatch ?: return@update cur
+            val updatedItems = batch.items.map { item ->
+                if (item.id == itemId) item.copy(selectedTarget = newTarget) else item
+            }
+            cur.copy(pendingShareBatch = batch.copy(items = updatedItems))
+        }
+    }
+
+    fun removeStagedShareItem(itemId: String) {
+        _uiState.update { cur ->
+            val batch = cur.pendingShareBatch ?: return@update cur
+            val removed = batch.items.firstOrNull { it.id == itemId }
+            if (removed != null) {
+                repository.cleanupStagedShareFiles(listOf(removed.stagedFilePath))
+            }
+            val remaining = batch.items.filterNot { it.id == itemId }
+            if (remaining.isEmpty() && batch.sharedText.isBlank()) {
+                cur.copy(pendingShareBatch = null)
+            } else {
+                cur.copy(pendingShareBatch = batch.copy(items = remaining))
+            }
+        }
+    }
+
+    fun dismissPendingShareBatch() {
+        val batch = _uiState.value.pendingShareBatch ?: return
+        repository.cleanupStagedShareFiles(batch.items.map { it.stagedFilePath })
+        _uiState.update { it.copy(pendingShareBatch = null) }
+    }
+
+    fun confirmStagedShareDataImport() {
+        val batch = _uiState.value.pendingShareBatch ?: return
+        val validItems = batch.validDataItems
+        if (validItems.isEmpty()) {
+            _uiState.update { it.copy(snackbarMessage = "Tidak ada file valid untuk diimpor") }
+            return
+        }
+
+        // Single database backup (.db / .sqlite / .json DB / .sql) -> hand off to ImportDbSheet for Merge/Replace choice
+        if (validItems.size == 1 && validItems.first().isDatabaseTarget) {
+            val dbItem = validItems.first()
+            viewModelScope.launch {
+                _uiState.update { it.copy(pendingShareBatch = null, isInspectingDb = true) }
+                try {
+                    val stagedFile = File(dbItem.stagedFilePath)
+                    val inspection = repository.inspectStagedDatabaseFile(stagedFile, dbItem.displayName)
+                    repository.cleanupStagedShareFiles(batch.items.map { it.stagedFilePath })
+                    navigateToDataAfterDbImport = true
+                    _uiState.update {
+                        it.copy(
+                            isInspectingDb = false,
+                            dbImportInspection = inspection
+                        )
+                    }
+                } catch (e: Exception) {
+                    repository.cleanupStagedShareFiles(batch.items.map { it.stagedFilePath })
+                    _uiState.update {
+                        it.copy(
+                            isInspectingDb = false,
+                            snackbarMessage = "Gagal memindai DB '${dbItem.displayName}': ${e.localizedMessage ?: "Format tidak valid"}"
+                        )
+                    }
+                }
+            }
+            return
+        }
+
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    pendingShareBatch = null,
+                    isImporting = true,
+                    importProgressText = "Memulai impor ${validItems.size} file dari Share…"
+                )
+            }
+            val allErrors = ArrayList<ParseError>()
+            val summaries = ArrayList<String>()
+            var okCount = 0
+            var deferredDbItem: com.example.domain.StagedShareItem? = null
+
+            for (item in validItems) {
+                val file = File(item.stagedFilePath)
+                try {
+                    when (item.selectedTarget) {
+                        ShareImportTarget.AUTO_LBP_DMP -> {
+                            val res = repository.importStagedDocumentFile(file, item.displayName) { prog ->
+                                _uiState.update { cur -> cur.copy(importProgressText = prog) }
+                            }
+                            okCount++
+                            allErrors.addAll(res.errors)
+                            summaries.add("${res.fileName} (${res.fileType}: ${res.rowCount} baris)")
+                        }
+                        ShareImportTarget.PRODUCT_MASTER -> {
+                            _uiState.update { cur -> cur.copy(importProgressText = "Memuat Master Produk ${item.displayName}…") }
+                            val res = repository.importStagedProductMasterFile(file, item.displayName)
+                            okCount++
+                            allErrors.addAll(res.errors)
+                            summaries.add("${res.fileName} (Produk: ${res.rowCount} SKU)")
+                        }
+                        ShareImportTarget.DYNAMIC_KPI_TEMPLATE -> {
+                            _uiState.update { cur -> cur.copy(importProgressText = "Memuat Template KPI ${item.displayName}…") }
+                            val count = repository.importStagedDynamicKpiTemplateFile(file)
+                            okCount++
+                            summaries.add("${item.displayName} ($count aturan KPI)")
+                        }
+                        ShareImportTarget.DATABASE_BACKUP -> {
+                            if (deferredDbItem == null) {
+                                deferredDbItem = item
+                            }
+                        }
+                        else -> Unit
+                    }
+                } catch (e: Exception) {
+                    summaries.add("Gagal ${item.displayName}: ${e.localizedMessage ?: "Format tidak dikenali"}")
+                }
+            }
+
+            // If batch also included a DB backup alongside tabular files, inspect it after tabular imports finish
+            var dbInspection: com.example.domain.DbImportInspection? = null
+            if (deferredDbItem != null) {
+                runCatching {
+                    dbInspection = repository.inspectStagedDatabaseFile(
+                        File(deferredDbItem.stagedFilePath),
+                        deferredDbItem.displayName
+                    )
+                    navigateToDataAfterDbImport = true
+                }.onFailure { err ->
+                    summaries.add("Gagal DB ${deferredDbItem.displayName}: ${err.localizedMessage ?: "Tidak valid"}")
+                }
+            }
+
+            repository.cleanupStagedShareFiles(batch.items.map { it.stagedFilePath })
+            val updatedHealth = runCatching { repository.inspectDatabaseStorageHealth() }
+                .getOrDefault(_uiState.value.dbStorageHealth)
+
+            _uiState.update { cur ->
+                cur.copy(
+                    isImporting = false,
+                    importProgressText = "",
+                    activeTab = AppTab.DATA,
+                    dbStorageHealth = updatedHealth,
+                    dbImportInspection = dbInspection ?: cur.dbImportInspection,
+                    recentParseErrors = allErrors.take(100),
+                    snackbarMessage = if (okCount > 0) {
+                        "Share berhasil diimpor ($okCount file) · ${summaries.firstOrNull().orEmpty()}"
+                    } else {
+                        summaries.firstOrNull() ?: "Tidak ada file yang berhasil diimpor"
+                    }
+                )
+            }
+        }
+    }
+
+    fun routeStagedShareToDailyActivity() {
+        val batch = _uiState.value.pendingShareBatch ?: return
+        viewModelScope.launch {
+            val savedPhotoPaths = ArrayList<String>()
+            for (photo in batch.photoItems.take(com.example.domain.DAILY_ACTIVITY_MAX_PHOTOS)) {
+                runCatching {
+                    val saved = repository.copyStagedPhotoToDailyActivity(File(photo.stagedFilePath))
+                    savedPhotoPaths.add(saved)
+                }
+            }
+            repository.cleanupStagedShareFiles(batch.items.map { it.stagedFilePath })
+            val prefillTitle = batch.sharedSubject.ifBlank {
+                batch.sharedText.lineSequence().firstOrNull { it.isNotBlank() }?.take(60).orEmpty()
+            }
+            _uiState.update { cur ->
+                cur.copy(
+                    pendingShareBatch = null,
+                    activeTab = AppTab.DAILY_ACTIVITY,
+                    showDailyActivityForm = true,
+                    editingDailyActivity = null,
+                    dailyActivityPrefillCategory = null,
+                    dailyActivityPrefill = DailyActivityPrefill(
+                        title = prefillTitle,
+                        details = batch.sharedText,
+                        photoPaths = savedPhotoPaths
+                    )
+                )
+            }
+        }
+    }
+
+    fun routeStagedShareToCompetitorSurvey() {
+        val batch = _uiState.value.pendingShareBatch ?: return
+        viewModelScope.launch {
+            val savedPhoto = batch.photoItems.firstOrNull()?.let { photo ->
+                runCatching { repository.copyStagedPhotoToSurvey(File(photo.stagedFilePath)) }.getOrDefault("")
+            }.orEmpty()
+            repository.cleanupStagedShareFiles(batch.items.map { it.stagedFilePath })
+            val combinedNotes = listOf(batch.sharedSubject, batch.sharedText)
+                .filter { it.isNotBlank() }
+                .joinToString("\n")
+            _uiState.update { cur ->
+                cur.copy(
+                    pendingShareBatch = null,
+                    activeTab = AppTab.SURVEY,
+                    showSurveyForm = true,
+                    editingSurvey = null,
+                    surveyPrefill = CompetitorSurveyPrefill(
+                        notes = combinedNotes,
+                        photoPath = savedPhoto
+                    )
+                )
+            }
+        }
+    }
+
+    fun routeStagedShareToOutletNote() {
+        val batch = _uiState.value.pendingShareBatch ?: return
+        val combinedText = listOf(batch.sharedSubject, batch.sharedText)
+            .filter { it.isNotBlank() }
+            .joinToString(" — ")
+            .ifBlank {
+                if (batch.photoItems.isNotEmpty()) {
+                    "Kiriman foto lapangan (${batch.photoItems.first().displayName})"
+                } else {
+                    ""
+                }
+            }
+        repository.cleanupStagedShareFiles(batch.items.map { it.stagedFilePath })
+        _uiState.update { cur ->
+            cur.copy(
+                pendingShareBatch = null,
+                activeTab = AppTab.OUTLET,
+                sharedOutletNoteDraft = SharedOutletNoteDraft(noteText = combinedText)
+            )
+        }
+    }
+
+    fun dismissSharedOutletNoteDraft() {
+        _uiState.update { it.copy(sharedOutletNoteDraft = null) }
     }
 
     fun exportDatabaseBackup() {
@@ -3098,7 +4633,8 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
             it.copy(
                 showDailyActivityForm = false,
                 editingDailyActivity = null,
-                dailyActivityPrefillCategory = null
+                dailyActivityPrefillCategory = null,
+                dailyActivityPrefill = null
             )
         }
     }

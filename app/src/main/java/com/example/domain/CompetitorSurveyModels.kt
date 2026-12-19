@@ -98,7 +98,9 @@ data class CompetitorSurveyPrefill(
     val outletName: String = "",
     val salesman: String = "—",
     val rayon: String = "—",
-    val kabupaten: String = "—"
+    val kabupaten: String = "—",
+    val notes: String = "",
+    val photoPath: String = ""
 )
 
 object CompetitorSurveyAnalytics {

@@ -126,7 +126,7 @@ fun CompetitorSurveyFormSheet(
     val scope = rememberCoroutineScope()
     val bi = LocalBiColors.current
     val todayIso = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) }
-    val formSeed = remember(editingSurvey?.id, prefill) { "${editingSurvey?.id ?: 0L}_${prefill?.outletKey.orEmpty()}" }
+    val formSeed = remember(editingSurvey?.id, prefill) { "${editingSurvey?.id ?: 0L}_${prefill?.hashCode() ?: 0}" }
 
     var surveyDate by remember(formSeed) { mutableStateOf(editingSurvey?.surveyDate ?: todayIso) }
     var outletKey by remember(formSeed) { mutableStateOf(editingSurvey?.outletKey ?: prefill?.outletKey.orEmpty()) }
@@ -161,8 +161,8 @@ fun CompetitorSurveyFormSheet(
     var threatLevel by remember(formSeed) {
         mutableStateOf(SurveyThreatLevel.fromCode(editingSurvey?.threatLevel ?: SurveyThreatLevel.SEDANG.code))
     }
-    var notes by remember(formSeed) { mutableStateOf(editingSurvey?.notes.orEmpty()) }
-    var photoPath by remember(formSeed) { mutableStateOf(editingSurvey?.photoPath.orEmpty()) }
+    var notes by remember(formSeed) { mutableStateOf(editingSurvey?.notes ?: prefill?.notes.orEmpty()) }
+    var photoPath by remember(formSeed) { mutableStateOf(editingSurvey?.photoPath ?: prefill?.photoPath.orEmpty()) }
 
     var gpsLat by remember(formSeed) { mutableStateOf(editingSurvey?.gpsLat) }
     var gpsLng by remember(formSeed) { mutableStateOf(editingSurvey?.gpsLng) }

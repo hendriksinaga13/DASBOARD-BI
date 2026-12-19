@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -15,7 +17,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -29,14 +30,16 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Sort
 import androidx.compose.material.icons.filled.TableRows
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.ViewAgenda
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -46,8 +49,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -63,6 +66,8 @@ import com.example.domain.FilterDimension
 import com.example.domain.FilterScope
 import com.example.domain.LocalFilterState
 import com.example.domain.M245Formatters
+import com.example.domain.OutletDropRiskEngine
+import com.example.domain.OutletFollowUpStatus
 import com.example.domain.OutletHealthFilter
 import com.example.domain.OutletHealthStatus
 import com.example.domain.OutletMissionFilter
@@ -71,10 +76,7 @@ import com.example.domain.OutletMonitoringRow
 import com.example.domain.OutletSortBy
 import com.example.domain.OutletTab
 import com.example.domain.OutletViewMode
-import com.example.ui.components.AggregateBenchmarkCard
-import com.example.ui.components.BiKpiCard
 import com.example.ui.components.EmptyDashboardState
-import com.example.ui.components.KpiAccent
 import com.example.ui.components.LazyLoadMoreFooter
 import com.example.ui.components.OutletDualRowCard
 import com.example.ui.components.OutletMissionListHeaderBar
@@ -82,7 +84,8 @@ import com.example.ui.components.OutletSummaryCard
 import com.example.ui.components.OutletTableHeader
 import com.example.ui.components.OutletTotalFooterCard
 import com.example.ui.components.OutletTotals
-import com.example.ui.components.ScreenLocalFilterStrip
+import com.example.ui.components.OutletUnifiedIndicatorCard
+import com.example.ui.components.QuickOutletActionDialog
 import com.example.ui.components.SegmentedSelector
 import com.example.ui.components.rememberAutoInfiniteScroll
 import com.example.ui.theme.JetBrainsMono
@@ -111,6 +114,19 @@ fun OutletScreen(
     onRemoveLocalDimension: (FilterDimension) -> Unit = {},
     onPromoteLocalToGlobal: () -> Unit = {},
     onOpenGlobalFilter: () -> Unit = {},
+    onQuickWhatsAppOutlet: (OutletMonitoringRow) -> Unit = {},
+    onSaveQuickOutletAction: (
+        row: OutletMonitoringRow,
+        status: OutletFollowUpStatus,
+        isPriority: Boolean,
+        note: String,
+        alsoLogToDailyActivity: Boolean
+    ) -> Unit = { _, _, _, _, _ -> },
+    selectedOutletKeys: Set<String> = emptySet(),
+    onStartOutletSelection: (String) -> Unit = {},
+    onToggleOutletSelection: (String) -> Unit = {},
+    onClearOutletSelection: () -> Unit = {},
+    onFilteredRowsChange: (List<OutletMonitoringRow>) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val computed = uiState.computed
@@ -118,6 +134,11 @@ fun OutletScreen(
     val bi = LocalBiColors.current
     val localFilter = uiState.localFilters[FilterScope.OUTLET] ?: LocalFilterState()
     val followUps = uiState.outletFollowUps
+    val isSelectionMode = selectedOutletKeys.isNotEmpty()
+
+    BackHandler(enabled = isSelectionMode) {
+        onClearOutletSelection()
+    }
 
     if (computed.totalRowCount == 0 && uiState.files.isEmpty()) {
         Box(modifier = modifier.padding(14.dp)) {
@@ -135,14 +156,23 @@ fun OutletScreen(
         OutletTab.SEMUA -> computed.outletRowsSemua
     }
 
-    val healthCounts = remember(computed.outletRowsSemua, followUps) {
-        val all = computed.outletRowsSemua
+    val radarCounts = remember(baseRows, followUps) {
+        OutletDropRiskEngine.computeRadarCounts(baseRows, followUps)
+    }
+
+    val riskByKey = remember(baseRows, followUps) {
+        baseRows.associate { row -> row.key to OutletDropRiskEngine.assess(row, followUps[row.key]) }
+    }
+
+    val healthCounts = remember(baseRows, radarCounts, followUps) {
         OutletHealthCounts(
-            tercapai = all.count { it.healthStatus == OutletHealthStatus.TERCAPAI },
-            timeGone = all.count { it.healthStatus == OutletHealthStatus.TIME_GONE },
-            diBawahTarget = all.count { it.healthStatus == OutletHealthStatus.DI_BAWAH_TARGET },
-            belumBeli = all.count { it.healthStatus == OutletHealthStatus.BELUM_BELI },
-            prioritas = all.count { followUps[it.key]?.isPriority == true }
+            drop30 = radarCounts.drop30Count,
+            lama14h = radarCounts.dormant14dCount,
+            tercapai = baseRows.count { it.healthStatus == OutletHealthStatus.TERCAPAI },
+            timeGone = baseRows.count { it.healthStatus == OutletHealthStatus.TIME_GONE },
+            diBawahTarget = baseRows.count { it.healthStatus == OutletHealthStatus.DI_BAWAH_TARGET },
+            belumBeli = baseRows.count { it.healthStatus == OutletHealthStatus.BELUM_BELI },
+            prioritas = baseRows.count { followUps[it.key]?.isPriority == true }
         )
     }
 
@@ -176,6 +206,7 @@ fun OutletScreen(
 
     val filteredAndSortedRows = remember(
         baseRows,
+        riskByKey,
         uiState.outletHealthFilter,
         uiState.outletMissionFilter,
         uiState.selectedCustomMissionRuleId,
@@ -185,8 +216,11 @@ fun OutletScreen(
     ) {
         val q = uiState.outletSearchQuery.trim()
         val filtered = baseRows.filter { row ->
+            val risk = riskByKey[row.key]
             val matchHealth = when (uiState.outletHealthFilter) {
                 OutletHealthFilter.ALL -> true
+                OutletHealthFilter.DROP_30 -> risk?.isDrop30 == true
+                OutletHealthFilter.LAMA_14H -> risk?.isDormant14d == true
                 OutletHealthFilter.TERCAPAI -> row.healthStatus == OutletHealthStatus.TERCAPAI
                 OutletHealthFilter.TIME_GONE -> row.healthStatus == OutletHealthStatus.TIME_GONE
                 OutletHealthFilter.DI_BAWAH_TARGET -> row.healthStatus == OutletHealthStatus.DI_BAWAH_TARGET
@@ -204,6 +238,11 @@ fun OutletScreen(
                 row.tipe.contains(q, ignoreCase = true)
         }
         when (uiState.outletSortBy) {
+            OutletSortBy.URGENCY_DESC -> filtered.sortedWith(
+                compareByDescending<OutletMonitoringRow> { riskByKey[it.key]?.urgencyScore ?: 0 }
+                    .thenBy { it.gapOms }
+                    .thenByDescending { it.tgtOms }
+            )
             OutletSortBy.OMSET_DESC -> filtered.sortedWith(
                 compareByDescending<OutletMonitoringRow> { it.capaiOms }.thenByDescending { it.tgtOms }
             )
@@ -221,6 +260,48 @@ fun OutletScreen(
 
     var showShareMissionDialog by remember { mutableStateOf(false) }
     var shareOnlyPendingMission by remember { mutableStateOf(false) }
+    var quickActionTarget by remember { mutableStateOf<Pair<OutletMonitoringRow, OutletFollowUpStatus>?>(null) }
+    var isFilterPanelExpanded by remember { mutableStateOf(false) }
+
+    LaunchedEffect(filteredAndSortedRows) {
+        onFilteredRowsChange(filteredAndSortedRows)
+    }
+
+    val activeExtraFilterCount = remember(
+        uiState.outletMissionFilter,
+        uiState.selectedCustomMissionRuleId,
+        uiState.outletSortBy
+    ) {
+        var count = 0
+        if (uiState.outletMissionFilter != OutletMissionFilter.ALL || uiState.selectedCustomMissionRuleId != null) count++
+        if (uiState.outletSortBy != OutletSortBy.URGENCY_DESC) count++
+        count
+    }
+
+    val activeIndicatorLabel = remember(
+        uiState.outletTab,
+        uiState.outletHealthFilter,
+        uiState.outletMissionFilter,
+        uiState.selectedCustomMissionRuleId,
+        customMissionChipMeta
+    ) {
+        val parts = mutableListOf<String>()
+        when (uiState.outletTab) {
+            OutletTab.AKTIF -> parts.add("OA Aktif")
+            OutletTab.BELUM -> parts.add("Belum Beli")
+            OutletTab.SEMUA -> parts.add("Semua")
+        }
+        if (uiState.outletHealthFilter != OutletHealthFilter.ALL) {
+            parts.add(uiState.outletHealthFilter.label)
+        }
+        if (uiState.selectedCustomMissionRuleId != null) {
+            val customTitle = customMissionChipMeta.firstOrNull { it.first == uiState.selectedCustomMissionRuleId }?.second
+            if (!customTitle.isNullOrBlank()) parts.add(customTitle)
+        } else if (uiState.outletMissionFilter != OutletMissionFilter.ALL) {
+            parts.add(uiState.outletMissionFilter.label)
+        }
+        parts.joinToString(" · ")
+    }
 
     val listState = rememberLazyListState()
     val paging = rememberAutoInfiniteScroll(
@@ -271,404 +352,340 @@ fun OutletScreen(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 92.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        item(key = "outlet_local_filter") {
-            ScreenLocalFilterStrip(
-                scope = FilterScope.OUTLET,
-                globalFilter = uiState.filterState,
-                localFilter = localFilter,
-                onOpenDimension = onOpenLocalDimension,
-                onResetLocal = onResetLocalFilter,
-                onRemoveLocalDimension = onRemoveLocalDimension,
-                onPromoteToGlobal = onPromoteLocalToGlobal,
-                onOpenGlobalFilter = onOpenGlobalFilter
+        // 1 Kartu Indikator Toko Terpadu (putih bersih, setiap indikator dapat diklik)
+        item(key = "outlet_unified_indicator") {
+            OutletUnifiedIndicatorCard(
+                kpi = kpi,
+                benchmark = computed.outletBenchmark,
+                radar = radarCounts,
+                tercapaiCount = healthCounts.tercapai,
+                timeGoneCount = healthCounts.timeGone,
+                diBawahCount = healthCounts.diBawahTarget,
+                priorityCount = healthCounts.prioritas,
+                activeTab = uiState.outletTab,
+                activeHealthFilter = uiState.outletHealthFilter,
+                workingDaysHk = uiState.workingDaysHk,
+                onSelectScopeAndFilter = { tab, health ->
+                    onOutletTabChange(tab)
+                    onHealthFilterChange(health)
+                },
+                onResetIndicators = {
+                    onOutletTabChange(OutletTab.AKTIF)
+                    onHealthFilterChange(OutletHealthFilter.ALL)
+                    onMissionFilterChange(OutletMissionFilter.ALL)
+                    onCustomMissionRuleChange(null)
+                }
             )
         }
 
-        item(key = "outlet_benchmark_card") {
-            AggregateBenchmarkCard(
-                title = "Agregat Outlet (5W · 13W · LM)",
-                benchmark = computed.outletBenchmark
-            )
-        }
-
-        item(key = "outlet_kpis") {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    BiKpiCard(
-                        label = "Master Outlet (DMP)",
-                        value = if (kpi.masterCount > 0) M245Formatters.fmtInt(kpi.masterCount) else "—",
-                        subtitle = if (kpi.masterCount > 0) "Salesman aktif LBP" else "Muat file DMP",
-                        accent = KpiAccent.INFO,
-                        modifier = Modifier.weight(1f)
-                    )
-                    BiKpiCard(
-                        label = "Outlet Aktif (OA)",
-                        value = M245Formatters.fmtInt(kpi.oa),
-                        subtitle = if (kpi.masterCount > 0) {
-                            "Coverage ${M245Formatters.pct(kpi.coveragePct)}"
-                        } else {
-                            "Toko bertransaksi"
-                        },
-                        accent = KpiAccent.POSITIVE,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    BiKpiCard(
-                        label = "Belum Transaksi",
-                        value = if (kpi.masterCount > 0) M245Formatters.fmtInt(kpi.notYetCount) else "—",
-                        subtitle = "Potensi kunjungan salesman",
-                        accent = KpiAccent.WARNING,
-                        modifier = Modifier.weight(1f)
-                    )
-                    BiKpiCard(
-                        label = "Avg Omset / OA",
-                        value = M245Formatters.compactRp(kpi.avgOmsetPerOa),
-                        subtitle = "HK ${uiState.workingDaysHk} hari ($totalWeeks mgg)",
-                        accent = KpiAccent.BRAND,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
-        }
-
-        // Health Summary Strip
-        item(key = "outlet_health_strip") {
+        // Bar Cari Ringkas + Tombol Filter & Urutkan yang Bisa Dilipat
+        item(key = "outlet_controls") {
             Surface(
                 color = MaterialTheme.colorScheme.surface,
                 shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(0.75.dp, bi.borderSubtle),
+                border = BorderStroke(0.85.dp, bi.borderSubtle),
+                shadowElevation = 0.5.dp,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 10.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    HealthStatPill(
-                        label = "Tercapai",
-                        count = healthCounts.tercapai,
-                        container = bi.positiveContainer,
-                        content = bi.positive,
-                        modifier = Modifier.widthIn(min = 68.dp)
-                    )
-                    HealthStatPill(
-                        label = "Time Gone",
-                        count = healthCounts.timeGone,
-                        container = bi.infoContainer,
-                        content = bi.info,
-                        modifier = Modifier.widthIn(min = 72.dp)
-                    )
-                    HealthStatPill(
-                        label = "Di Bawah",
-                        count = healthCounts.diBawahTarget,
-                        container = bi.warningContainer,
-                        content = bi.warning,
-                        modifier = Modifier.widthIn(min = 68.dp)
-                    )
-                    HealthStatPill(
-                        label = "Belum Beli",
-                        count = healthCounts.belumBeli,
-                        container = bi.negativeContainer,
-                        content = bi.negative,
-                        modifier = Modifier.widthIn(min = 72.dp)
-                    )
-                    HealthStatPill(
-                        label = "Prioritas",
-                        count = healthCounts.prioritas,
-                        container = MaterialTheme.colorScheme.primaryContainer,
-                        content = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.widthIn(min = 68.dp)
-                    )
-                }
-            }
-        }
-
-        // Controls Panel
-        item(key = "outlet_controls") {
-            Card(
-                shape = MaterialTheme.shapes.medium,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(0.75.dp, bi.borderSubtle)
-            ) {
                 Column(
-                    modifier = Modifier.padding(14.dp),
+                    modifier = Modifier.padding(10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Monitoring Outlet (${filteredAndSortedRows.size} toko)",
-                                style = MaterialTheme.typography.titleMedium
-                            )
-                            Text(
-                                text = "TGT Bulanan = (50% 5W + 30% 13W + 20% LM) × $totalWeeks mgg",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-
-                    // Action Buttons Row: Share Gambar Misi HD, WA Teks Follow-Up & Export CSV
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Button(
-                            onClick = {
-                                shareOnlyPendingMission = false
-                                showShareMissionDialog = true
-                            },
-                            enabled = filteredAndSortedRows.isNotEmpty() && !uiState.isSharingOutletMissionImages,
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                            modifier = Modifier
-                                .weight(1.35f)
-                                .height(48.dp)
-                                .testTag("share_outlet_mission_images_button")
-                        ) {
-                            if (uiState.isSharingOutletMissionImages) {
-                                CircularProgressIndicator(
-                                    color = MaterialTheme.colorScheme.onPrimary,
-                                    strokeWidth = 2.dp,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            } else {
-                                Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(17.dp))
-                            }
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = if (uiState.isSharingOutletMissionImages) "Merender…" else "Gambar Misi",
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        OutlinedButton(
-                            onClick = { onShareFollowUpWhatsApp(filteredAndSortedRows) },
-                            enabled = filteredAndSortedRows.isNotEmpty(),
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                            modifier = Modifier
-                                .weight(1.0f)
-                                .height(48.dp)
-                                .testTag("share_outlet_wa_button")
-                        ) {
-                            Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(5.dp))
-                            Text(
-                                text = "WA Teks",
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        OutlinedButton(
-                            onClick = { onExportCsv(filteredAndSortedRows) },
-                            enabled = filteredAndSortedRows.isNotEmpty(),
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                            modifier = Modifier
-                                .weight(0.75f)
-                                .height(48.dp)
-                                .testTag("export_outlet_csv_button")
-                        ) {
-                            Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("CSV", maxLines = 1)
-                        }
-                    }
-
-                    // Quick Search Bar
-                    OutlinedTextField(
-                        value = uiState.outletSearchQuery,
-                        onValueChange = onSearchQueryChange,
-                        placeholder = {
-                            Text(
-                                text = "Cari nama toko, no outlet, salesman, rayon…",
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                        },
-                        leadingIcon = {
-                            Icon(Icons.Default.Search, contentDescription = "Cari outlet", modifier = Modifier.size(18.dp))
-                        },
-                        trailingIcon = {
-                            if (uiState.outletSearchQuery.isNotEmpty()) {
-                                IconButton(
-                                    onClick = { onSearchQueryChange("") },
-                                    modifier = Modifier.testTag("outlet_search_clear_button")
-                                ) {
-                                    Icon(Icons.Default.Clear, contentDescription = "Hapus pencarian", modifier = Modifier.size(16.dp))
-                                }
-                            }
-                        },
-                        singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("outlet_search_input")
-                    )
-
-                    // Aktif / Belum / Semua Tabs
-                    SegmentedSelector(
-                        options = OutletTab.entries,
-                        selected = uiState.outletTab,
-                        labelOf = { tab ->
-                            when (tab) {
-                                OutletTab.AKTIF -> "Aktif (${computed.outletRowsAktif.size})"
-                                OutletTab.BELUM -> "Belum (${computed.outletRowsBelum.size})"
-                                OutletTab.SEMUA -> "Semua (${computed.outletRowsSemua.size})"
-                            }
-                        },
-                        onSelect = onOutletTabChange
-                    )
-
-                    // Mode Toggle (Kartu vs Tabel 5W/13W)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        OutletViewMode.entries.forEach { mode ->
-                            val selected = uiState.outletViewMode == mode
-                            FilterChip(
-                                selected = selected,
-                                onClick = { onViewModeChange(mode) },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = if (mode == OutletViewMode.CARD) Icons.Default.ViewAgenda else Icons.Default.TableRows,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                },
-                                label = { Text(mode.label, style = MaterialTheme.typography.labelMedium) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = MaterialTheme.colorScheme.primary,
-                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
-                                    selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimary
-                                ),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 42.dp)
-                                    .testTag("outlet_view_mode_${mode.name.lowercase()}")
-                            )
-                        }
-                    }
-
-                    // Health Filter Chips
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        OutletHealthFilter.entries.forEach { hf ->
-                            val selected = uiState.outletHealthFilter == hf
-                            FilterChip(
-                                selected = selected,
-                                onClick = { onHealthFilterChange(hf) },
-                                label = {
-                                    val suffix = when (hf) {
-                                        OutletHealthFilter.TERCAPAI -> if (healthCounts.tercapai > 0) " (${healthCounts.tercapai})" else ""
-                                        OutletHealthFilter.TIME_GONE -> if (healthCounts.timeGone > 0) " (${healthCounts.timeGone})" else ""
-                                        OutletHealthFilter.DI_BAWAH_TARGET -> if (healthCounts.diBawahTarget > 0) " (${healthCounts.diBawahTarget})" else ""
-                                        OutletHealthFilter.PRIORITAS -> if (healthCounts.prioritas > 0) " (${healthCounts.prioritas})" else ""
-                                        OutletHealthFilter.ALL -> ""
+                        OutlinedTextField(
+                            value = uiState.outletSearchQuery,
+                            onValueChange = onSearchQueryChange,
+                            placeholder = {
+                                Text(
+                                    text = "Cari toko, no outlet, salesman…",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.Search,
+                                    contentDescription = "Cari outlet",
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            trailingIcon = {
+                                if (uiState.outletSearchQuery.isNotEmpty()) {
+                                    IconButton(
+                                        onClick = { onSearchQueryChange("") },
+                                        modifier = Modifier.testTag("outlet_search_clear_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Clear,
+                                            contentDescription = "Hapus pencarian",
+                                            modifier = Modifier.size(16.dp)
+                                        )
                                     }
-                                    Text("${hf.label}$suffix", style = MaterialTheme.typography.labelMedium)
-                                },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                    selectedLabelColor = MaterialTheme.colorScheme.primary
-                                ),
-                                modifier = Modifier.testTag("outlet_health_chip_${hf.name.lowercase()}")
-                            )
-                        }
-                    }
-
-                    // Commercial Mission Filter Chips (MHS · Fokus · NPL · Program · KPI Dinamis)
-                    if (missionCounts.hasAnyRules) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            OutletMissionFilter.entries.forEach { mf ->
-                                val selected = uiState.selectedCustomMissionRuleId == null && uiState.outletMissionFilter == mf
-                                val count = when (mf) {
-                                    OutletMissionFilter.ALL -> 0
-                                    OutletMissionFilter.ANY_GAP -> missionCounts.anyGap
-                                    OutletMissionFilter.MHS_GAP -> missionCounts.mhsGap
-                                    OutletMissionFilter.FOCUS_GAP -> missionCounts.focusGap
-                                    OutletMissionFilter.NPL_GAP -> missionCounts.nplGap
-                                    OutletMissionFilter.PROGRAM_GAP -> missionCounts.programGap
                                 }
-                                FilterChip(
-                                    selected = selected,
-                                    onClick = { onMissionFilterChange(mf) },
-                                    label = {
-                                        val suffix = if (mf != OutletMissionFilter.ALL && count > 0) " ($count)" else ""
-                                        Text("${mf.label}$suffix", style = MaterialTheme.typography.labelMedium)
-                                    },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = bi.warningContainer,
-                                        selectedLabelColor = bi.warning
-                                    ),
-                                    modifier = Modifier.testTag("outlet_mission_chip_${mf.name.lowercase()}")
-                                )
-                            }
-                            customMissionChipMeta.forEach { (ruleId, title, gapCount) ->
-                                val selected = uiState.selectedCustomMissionRuleId == ruleId
-                                FilterChip(
-                                    selected = selected,
-                                    onClick = { onCustomMissionRuleChange(ruleId) },
-                                    label = {
-                                        val suffix = if (gapCount > 0) " ($gapCount)" else ""
-                                        Text("$title$suffix", style = MaterialTheme.typography.labelMedium)
-                                    },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = bi.purpleContainer,
-                                        selectedLabelColor = bi.purple
-                                    ),
-                                    modifier = Modifier.testTag("outlet_custom_mission_chip_$ruleId")
+                            },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("outlet_search_input")
+                        )
+
+                        Surface(
+                            onClick = { isFilterPanelExpanded = !isFilterPanelExpanded },
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (isFilterPanelExpanded || activeExtraFilterCount > 0) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                            },
+                            border = BorderStroke(
+                                width = if (isFilterPanelExpanded || activeExtraFilterCount > 0) 1.dp else 0.75.dp,
+                                color = if (isFilterPanelExpanded || activeExtraFilterCount > 0) {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                                } else {
+                                    bi.borderSubtle
+                                }
+                            ),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("outlet_filter_collapse_toggle")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                BadgedBox(
+                                    badge = {
+                                        if (activeExtraFilterCount > 0) {
+                                            Badge(containerColor = MaterialTheme.colorScheme.primary) {
+                                                Text(
+                                                    text = activeExtraFilterCount.toString(),
+                                                    fontSize = 9.sp,
+                                                    color = MaterialTheme.colorScheme.onPrimary
+                                                )
+                                            }
+                                        }
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Tune,
+                                        contentDescription = "Buka atau tutup filter outlet",
+                                        tint = if (isFilterPanelExpanded || activeExtraFilterCount > 0) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                Text(
+                                    text = "Filter",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isFilterPanelExpanded || activeExtraFilterCount > 0) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    }
                                 )
                             }
                         }
+
+                        IconButton(
+                            onClick = {
+                                val nextMode = if (uiState.outletViewMode == OutletViewMode.CARD) {
+                                    OutletViewMode.TABLE
+                                } else {
+                                    OutletViewMode.CARD
+                                }
+                                onViewModeChange(nextMode)
+                            },
+                            modifier = Modifier.testTag("outlet_view_mode_toggle_btn")
+                        ) {
+                            Icon(
+                                imageVector = if (uiState.outletViewMode == OutletViewMode.CARD) {
+                                    Icons.Default.TableRows
+                                } else {
+                                    Icons.Default.ViewAgenda
+                                },
+                                contentDescription = if (uiState.outletViewMode == OutletViewMode.CARD) {
+                                    "Ubah ke tampilan tabel"
+                                } else {
+                                    "Ubah ke tampilan kartu"
+                                },
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
 
-                    // Sort Chips
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Sort,
-                            contentDescription = "Urutkan",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        OutletSortBy.entries.forEach { sort ->
-                            val selected = uiState.outletSortBy == sort
-                            FilterChip(
-                                selected = selected,
-                                onClick = { onSortByChange(sort) },
-                                label = { Text(sort.label, style = MaterialTheme.typography.labelSmall) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                    selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer
-                                ),
-                                modifier = Modifier.testTag("outlet_sort_chip_${sort.name.lowercase()}")
+                    AnimatedVisibility(visible = isFilterPanelExpanded) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            HorizontalDivider(color = bi.borderSubtle.copy(alpha = 0.75f))
+
+                            // Aktif / Belum / Semua Tabs
+                            SegmentedSelector(
+                                options = OutletTab.entries,
+                                selected = uiState.outletTab,
+                                labelOf = { tab ->
+                                    when (tab) {
+                                        OutletTab.AKTIF -> "Aktif (${computed.outletRowsAktif.size})"
+                                        OutletTab.BELUM -> "Belum (${computed.outletRowsBelum.size})"
+                                        OutletTab.SEMUA -> "Semua (${computed.outletRowsSemua.size})"
+                                    }
+                                },
+                                onSelect = onOutletTabChange
                             )
+
+                            // Commercial Mission Filter Chips (MHS · Fokus · NPL · Program · KPI Dinamis)
+                            if (missionCounts.hasAnyRules) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    OutletMissionFilter.entries.forEach { mf ->
+                                        val selected = uiState.selectedCustomMissionRuleId == null && uiState.outletMissionFilter == mf
+                                        val count = when (mf) {
+                                            OutletMissionFilter.ALL -> 0
+                                            OutletMissionFilter.ANY_GAP -> missionCounts.anyGap
+                                            OutletMissionFilter.MHS_GAP -> missionCounts.mhsGap
+                                            OutletMissionFilter.FOCUS_GAP -> missionCounts.focusGap
+                                            OutletMissionFilter.NPL_GAP -> missionCounts.nplGap
+                                            OutletMissionFilter.PROGRAM_GAP -> missionCounts.programGap
+                                        }
+                                        FilterChip(
+                                            selected = selected,
+                                            onClick = { onMissionFilterChange(mf) },
+                                            label = {
+                                                val suffix = if (mf != OutletMissionFilter.ALL && count > 0) " ($count)" else ""
+                                                Text("${mf.label}$suffix", style = MaterialTheme.typography.labelMedium)
+                                            },
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = bi.warningContainer,
+                                                selectedLabelColor = bi.warning
+                                            ),
+                                            modifier = Modifier.testTag("outlet_mission_chip_${mf.name.lowercase()}")
+                                        )
+                                    }
+                                    customMissionChipMeta.forEach { (ruleId, title, gapCount) ->
+                                        val selected = uiState.selectedCustomMissionRuleId == ruleId
+                                        FilterChip(
+                                            selected = selected,
+                                            onClick = { onCustomMissionRuleChange(ruleId) },
+                                            label = {
+                                                val suffix = if (gapCount > 0) " ($gapCount)" else ""
+                                                Text("$title$suffix", style = MaterialTheme.typography.labelMedium)
+                                            },
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = bi.purpleContainer,
+                                                selectedLabelColor = bi.purple
+                                            ),
+                                            modifier = Modifier.testTag("outlet_custom_mission_chip_$ruleId")
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Sort Chips
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Sort,
+                                    contentDescription = "Urutkan",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                OutletSortBy.entries.forEach { sort ->
+                                    val selected = uiState.outletSortBy == sort
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = { onSortByChange(sort) },
+                                        label = { Text(sort.label, style = MaterialTheme.typography.labelSmall) },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                            selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer
+                                        ),
+                                        modifier = Modifier.testTag("outlet_sort_chip_${sort.name.lowercase()}")
+                                    )
+                                }
+                            }
+
+                            // Quick Batch Share & Export Row
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
+                                    onClick = {
+                                        shareOnlyPendingMission = false
+                                        showShareMissionDialog = true
+                                    },
+                                    enabled = filteredAndSortedRows.isNotEmpty() && !uiState.isSharingOutletMissionImages,
+                                    shape = RoundedCornerShape(12.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                    modifier = Modifier
+                                        .weight(1.3f)
+                                        .height(48.dp)
+                                        .testTag("share_outlet_mission_images_button")
+                                ) {
+                                    if (uiState.isSharingOutletMissionImages) {
+                                        CircularProgressIndicator(
+                                            color = MaterialTheme.colorScheme.onPrimary,
+                                            strokeWidth = 2.dp,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    } else {
+                                        Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(17.dp))
+                                    }
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = if (uiState.isSharingOutletMissionImages) "Merender…" else "Gambar Misi",
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = { onShareFollowUpWhatsApp(filteredAndSortedRows) },
+                                    enabled = filteredAndSortedRows.isNotEmpty(),
+                                    shape = RoundedCornerShape(12.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                    modifier = Modifier
+                                        .weight(1.0f)
+                                        .height(48.dp)
+                                        .testTag("share_outlet_wa_button")
+                                ) {
+                                    Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Text("WA Teks", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                OutlinedButton(
+                                    onClick = { onExportCsv(filteredAndSortedRows) },
+                                    enabled = filteredAndSortedRows.isNotEmpty(),
+                                    shape = RoundedCornerShape(12.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                    modifier = Modifier
+                                        .weight(0.75f)
+                                        .height(48.dp)
+                                        .testTag("export_outlet_csv_button")
+                                ) {
+                                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("CSV", maxLines = 1)
+                                }
+                            }
                         }
                     }
                 }
@@ -690,6 +707,10 @@ fun OutletScreen(
                                 "Muat file Master Outlet (DMP) pada menu Kelola Data untuk mendeteksi outlet yang belum bertransaksi."
                             uiState.outletHealthFilter == OutletHealthFilter.PRIORITAS ->
                                 "Belum ada outlet yang ditandai sebagai Prioritas. Ketuk ikon bintang pada kartu outlet untuk menandainya."
+                            uiState.outletHealthFilter == OutletHealthFilter.DROP_30 ->
+                                "Tidak ada toko yang terdeteksi drop omset ≥30% pada filter aktif."
+                            uiState.outletHealthFilter == OutletHealthFilter.LAMA_14H ->
+                                "Tidak ada toko yang terdeteksi lama tidak order ≥14 hari pada filter aktif."
                             else ->
                                 "Tidak ada data outlet yang cocok dengan pencarian atau filter aktif."
                         },
@@ -707,17 +728,40 @@ fun OutletScreen(
                 .size > 1
 
             item(key = "outlet_mission_header_bar") {
-                OutletMissionListHeaderBar(totalCount = filteredAndSortedRows.size)
+                OutletMissionListHeaderBar(
+                    totalCount = filteredAndSortedRows.size,
+                    activeFilterLabel = activeIndicatorLabel,
+                    isSelectionMode = isSelectionMode
+                )
             }
 
             itemsIndexed(visibleRows, key = { _, row -> "card_${row.key}" }) { index, row ->
+                val fu = followUps[row.key]
                 OutletSummaryCard(
                     row = row,
-                    followUp = followUps[row.key],
-                    onClick = { onOutletClick(row.key) },
+                    followUp = fu,
+                    onClick = {
+                        if (isSelectionMode) {
+                            onToggleOutletSelection(row.key)
+                        } else {
+                            onOutletClick(row.key)
+                        }
+                    },
                     onTogglePriority = { onTogglePriority(row) },
                     indexNumber = index + 1,
-                    showSalesmanMeta = showSalesmanMeta
+                    showSalesmanMeta = showSalesmanMeta,
+                    isSelectionMode = isSelectionMode,
+                    isSelected = row.key in selectedOutletKeys,
+                    onLongClick = { onStartOutletSelection(row.key) },
+                    onQuickWhatsApp = { onQuickWhatsAppOutlet(row) },
+                    onQuickNote = {
+                        val initial = OutletFollowUpStatus.fromCode(fu?.status).takeIf { it != OutletFollowUpStatus.NONE }
+                            ?: OutletFollowUpStatus.PRIORITAS
+                        quickActionTarget = row to initial
+                    },
+                    onQuickVisit = {
+                        quickActionTarget = row to OutletFollowUpStatus.DIKUNJUNGI
+                    }
                 )
             }
 
@@ -788,7 +832,13 @@ fun OutletScreen(
                     isPriority = followUps[row.key]?.isPriority == true,
                     isAlt = index % 2 == 1,
                     scrollState = horizScroll,
-                    onClick = { onOutletClick(row.key) }
+                    onClick = {
+                        if (isSelectionMode) {
+                            onToggleOutletSelection(row.key)
+                        } else {
+                            onOutletClick(row.key)
+                        }
+                    }
                 )
             }
 
@@ -903,47 +953,26 @@ fun OutletScreen(
             }
         )
     }
-}
 
-@Composable
-private fun HealthStatPill(
-    label: String,
-    count: Int,
-    container: androidx.compose.ui.graphics.Color,
-    content: androidx.compose.ui.graphics.Color,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        color = container,
-        shape = RoundedCornerShape(12.dp),
-        modifier = modifier
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            Text(
-                text = M245Formatters.fmtInt(count),
-                fontFamily = JetBrainsMono,
-                fontWeight = FontWeight.Bold,
-                fontSize = 14.sp,
-                color = content,
-                maxLines = 1
-            )
-            Text(
-                text = label,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = content,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
+    val activeQuickAction = quickActionTarget
+    if (activeQuickAction != null) {
+        val (targetRow, initialStatus) = activeQuickAction
+        QuickOutletActionDialog(
+            row = targetRow,
+            existingFollowUp = followUps[targetRow.key],
+            initialStatus = initialStatus,
+            onDismiss = { quickActionTarget = null },
+            onSave = { status, isPriority, note, alsoLogToDailyActivity ->
+                onSaveQuickOutletAction(targetRow, status, isPriority, note, alsoLogToDailyActivity)
+                quickActionTarget = null
+            }
+        )
     }
 }
 
 private data class OutletHealthCounts(
+    val drop30: Int,
+    val lama14h: Int,
     val tercapai: Int,
     val timeGone: Int,
     val diBawahTarget: Int,

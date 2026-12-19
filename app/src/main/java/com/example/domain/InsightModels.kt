@@ -41,6 +41,8 @@ enum class InsightActionStatus(val code: String, val label: String) {
 enum class InsightStatusFilter(val label: String) {
     ACTIVE("Aktif"),
     CRITICAL("Kritis"),
+    WARNING("Perhatian"),
+    OPPORTUNITY("Peluang"),
     IN_PROGRESS("Diproses"),
     DONE("Selesai"),
     ALL("Semua")
@@ -176,6 +178,85 @@ object InsightShareFormatter {
             }
         }.trim()
     }
+
+    fun summarizeSelected(items: List<BusinessInsightItem>): SelectedInsightsSummary {
+        if (items.isEmpty()) return SelectedInsightsSummary()
+        val ordered = items.sortedWith(
+            compareBy<BusinessInsightItem> { it.severity.sortRank }
+                .thenByDescending { it.impactScore }
+        )
+        return SelectedInsightsSummary(
+            count = items.size,
+            activeCount = items.count { it.isActive },
+            criticalCount = items.count { it.severity == InsightSeverity.KRITIS },
+            warningCount = items.count { it.severity == InsightSeverity.PERHATIAN },
+            opportunityCount = items.count { it.severity == InsightSeverity.PELUANG },
+            inProgressCount = items.count { it.status == InsightActionStatus.IN_PROGRESS },
+            doneCount = items.count { it.status == InsightActionStatus.DONE },
+            categories = items.map { it.category }.distinct(),
+            orderedItems = ordered
+        )
+    }
+
+    fun formatSelectedBriefingWhatsApp(
+        items: List<BusinessInsightItem>,
+        periodLabel: String
+    ): String {
+        val sel = summarizeSelected(items)
+        return buildString {
+            appendLine("*BRIEFING ${sel.count} INSIGHT PRIORITAS TERPILIH · M245*")
+            if (periodLabel.isNotBlank()) {
+                appendLine("Periode: $periodLabel")
+            }
+            appendLine(
+                "Ringkasan: ${sel.criticalCount} Kritis · ${sel.warningCount} Perhatian · ${sel.opportunityCount} Peluang | ${sel.doneCount} Selesai"
+            )
+            appendLine()
+            appendLine("*DAFTAR TEMUAN & ARAHAN TINDAK LANJUT*")
+            sel.orderedItems.forEachIndexed { idx, it ->
+                appendLine("${idx + 1}. [${it.severity.label.uppercase()} · ${it.category.label}] *${it.title}* (${it.metricBadge})")
+                appendLine("   Aksi: ${it.recommendation}")
+                if (it.note.isNotBlank()) {
+                    appendLine("   Catatan: ${it.note}")
+                }
+            }
+            appendLine()
+            appendLine("Mohon tim menindaklanjuti daftar insight terpilih di atas hari ini. Terima kasih!")
+        }.trim()
+    }
+
+    fun buildSelectedCsv(items: List<BusinessInsightItem>): Pair<List<String>, List<List<String>>> {
+        val headers = listOf(
+            "Key", "Kategori", "Prioritas", "Status", "Judul",
+            "Metrik", "Analisa", "Rekomendasi", "Catatan"
+        )
+        val rows = items.map { item ->
+            listOf(
+                item.key,
+                item.category.label,
+                item.severity.label,
+                item.status.label,
+                item.title,
+                item.metricBadge,
+                item.description,
+                item.recommendation,
+                item.note
+            )
+        }
+        return headers to rows
+    }
 }
+
+data class SelectedInsightsSummary(
+    val count: Int = 0,
+    val activeCount: Int = 0,
+    val criticalCount: Int = 0,
+    val warningCount: Int = 0,
+    val opportunityCount: Int = 0,
+    val inProgressCount: Int = 0,
+    val doneCount: Int = 0,
+    val categories: List<InsightCategory> = emptyList(),
+    val orderedItems: List<BusinessInsightItem> = emptyList()
+)
 
 fun InsightActionEntity.toStatus(): InsightActionStatus = InsightActionStatus.fromCode(status)

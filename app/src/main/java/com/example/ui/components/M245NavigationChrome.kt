@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.AssignmentTurnedIn
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.Badge
+import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.DarkMode
@@ -102,6 +103,7 @@ private val ANALYTICS_TABS = listOf(
 )
 
 private val OPERATIONS_TABS = listOf(
+    AppTab.MORNING_BRIEFING,
     AppTab.DAILY_ACTIVITY,
     AppTab.STOCK_CARD,
     AppTab.SURVEY
@@ -649,6 +651,7 @@ private fun drawerTitleForTab(tab: AppTab): String = when (tab) {
     AppTab.SALESMAN -> "Salesman"
     AppTab.PRODUK -> "Produk"
     AppTab.INSIGHT -> "Insight"
+    AppTab.MORNING_BRIEFING -> "Pusat Harian"
     AppTab.DAILY_ACTIVITY -> "Daily Activity"
     AppTab.STOCK_CARD -> "Kartu Stok"
     AppTab.SURVEY -> "Survey Kompetitor"
@@ -664,6 +667,7 @@ private fun drawerIconForTab(tab: AppTab): ImageVector = when (tab) {
     AppTab.PENGATURAN -> Icons.Default.Tune
     AppTab.INSIGHT -> Icons.Default.AutoAwesome
     AppTab.SURVEY -> Icons.Default.FactCheck
+    AppTab.MORNING_BRIEFING -> Icons.Default.Campaign
     AppTab.DAILY_ACTIVITY -> Icons.Default.AssignmentTurnedIn
     AppTab.STOCK_CARD -> Icons.Default.Inventory
     AppTab.DATA -> Icons.Default.Storage
@@ -677,6 +681,16 @@ private fun drawerBadgeForTab(
     AppTab.INSIGHT -> {
         val active = uiState.insightSummary.activeCount
         if (active > 0) active.toString() to (uiState.insightSummary.criticalCount > 0) else null
+    }
+    AppTab.MORNING_BRIEFING -> {
+        val total = uiState.computed.salesmanTable.size
+        val sent = uiState.morningBriefingSentToday.size.coerceAtMost(total)
+        when {
+            uiState.eveningRecapSentToday && total > 0 && sent >= total -> "Pagi+Sore" to false
+            total > 0 -> "$sent/$total" to (sent < total)
+            uiState.eveningRecapSentToday -> "Sore ✓" to false
+            else -> null
+        }
     }
     AppTab.DAILY_ACTIVITY -> {
         val count = uiState.dailyActivitySummary.todayCount

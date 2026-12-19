@@ -90,6 +90,7 @@ import com.example.domain.DAILY_ACTIVITY_MAX_PHOTOS
 import com.example.domain.DailyActivityAnalytics
 import com.example.domain.DailyActivityAutoGridRenderer
 import com.example.domain.DailyActivityBillingStatus
+import com.example.domain.DailyActivityPrefill
 import com.example.domain.DailyActivityResultStatus
 import com.example.domain.DailyActivityShareConfig
 import com.example.domain.DailyActivityTone
@@ -112,6 +113,7 @@ import kotlinx.coroutines.launch
 fun DailyActivityFormSheet(
     editingActivity: DailyActivityEntity?,
     prefillCategoryCode: String?,
+    prefill: DailyActivityPrefill? = null,
     customCategories: List<DailyActivityCategoryEntity>,
     salesmanOptions: List<String>,
     outletOptions: List<OutletMonitoringRow>,
@@ -134,12 +136,12 @@ fun DailyActivityFormSheet(
         DailyActivityAnalytics.mergeCategories(customCategories)
     }
 
-    val formSeed = remember(editingActivity?.id, prefillCategoryCode) {
-        "${editingActivity?.id ?: 0L}_${prefillCategoryCode.orEmpty()}"
+    val formSeed = remember(editingActivity?.id, prefillCategoryCode, prefill) {
+        "${editingActivity?.id ?: 0L}_${prefillCategoryCode.orEmpty()}_${prefill?.hashCode() ?: 0}"
     }
 
     val initialCatCode = remember(formSeed, allCategories) {
-        val wanted = editingActivity?.categoryCode ?: prefillCategoryCode
+        val wanted = editingActivity?.categoryCode ?: prefillCategoryCode ?: prefill?.categoryCode
         allCategories.firstOrNull { it.code.equals(wanted, ignoreCase = true) }?.code
             ?: BuiltInDailyActivityCategory.DATA.code
     }
@@ -151,8 +153,8 @@ fun DailyActivityFormSheet(
     var activityTime by remember(formSeed) {
         mutableStateOf(editingActivity?.activityTime?.ifBlank { DailyActivityAnalytics.currentTimeHm() } ?: DailyActivityAnalytics.currentTimeHm())
     }
-    var title by remember(formSeed) { mutableStateOf(editingActivity?.title.orEmpty()) }
-    var details by remember(formSeed) { mutableStateOf(editingActivity?.details.orEmpty()) }
+    var title by remember(formSeed) { mutableStateOf(editingActivity?.title ?: prefill?.title.orEmpty()) }
+    var details by remember(formSeed) { mutableStateOf(editingActivity?.details ?: prefill?.details.orEmpty()) }
     var resultOutcome by remember(formSeed) { mutableStateOf(editingActivity?.resultOutcome.orEmpty()) }
     var orderItems by remember(formSeed) {
         mutableStateOf<List<DailyOrderItem>>(DailyActivityAnalytics.parseOrderItems(editingActivity?.orderItemsJson))
@@ -188,7 +190,8 @@ fun DailyActivityFormSheet(
     }
 
     val initialPhotos = remember(formSeed) {
-        editingActivity?.let { DailyActivityAnalytics.existingPhotoPaths(it) }.orEmpty()
+        editingActivity?.let { DailyActivityAnalytics.existingPhotoPaths(it) }
+            ?: prefill?.photoPaths.orEmpty()
     }
     var photoPaths by remember(formSeed) { mutableStateOf(initialPhotos) }
     var photoMetaMap by remember(formSeed) {

@@ -272,7 +272,7 @@ fun ScreenLocalFilterStrip(
 }
 
 /**
- * Kartu ringkasan Mesin Agregat 5W, 13W, dan LM berbasis Nomor Week & Periode LBP.
+ * Kartu ringkasan Mesin Agregat Tunggal 5W, 13W, LM & MTD berbasis Periode (Jan–Des) & Week LBP.
  */
 @Composable
 fun AggregateBenchmarkCard(
@@ -281,9 +281,18 @@ fun AggregateBenchmarkCard(
     modifier: Modifier = Modifier
 ) {
     val bi = LocalBiColors.current
-    if (benchmark.currentOmset <= 0.0 && benchmark.avg5wOmset == null && benchmark.avg13wOmset == null && benchmark.avgLmWeeklyOmset == null) {
+    if (benchmark.currentOmset <= 0.0 &&
+        benchmark.avg5wOmset == null &&
+        benchmark.avg13wOmset == null &&
+        benchmark.avgLmWeeklyOmset == null &&
+        benchmark.activePeriodLabel == "—"
+    ) {
         return
     }
+
+    val lmLabel = benchmark.prevPeriode?.let {
+        "LM (${M245Formatters.formatPeriodNumberLabel(it)})"
+    } ?: "LM"
 
     Card(
         shape = MaterialTheme.shapes.medium,
@@ -323,24 +332,38 @@ fun AggregateBenchmarkCard(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        val mtdLabel = if (benchmark.isDateRangeMode) "Rentang" else "MTD"
                         Text(
-                            text = "Aktif: ${M245Formatters.compactRp(benchmark.currentWeeklyOmset)}/mgg (${benchmark.currentWeeks} mgg)",
+                            text = "$mtdLabel: ${M245Formatters.compactRp(benchmark.currentOmset)} · ${M245Formatters.compactRp(benchmark.currentWeeklyOmset)}/mgg (${benchmark.currentWeeks} mgg)",
                             fontFamily = JetBrainsMono,
                             fontSize = 10.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
+                        if (benchmark.scopeFilterSummary.isNotBlank()) {
+                            Text(
+                                text = "Filter: ${benchmark.scopeFilterSummary}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontSize = 10.sp,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
+                Spacer(modifier = Modifier.width(6.dp))
                 Surface(
-                    color = MaterialTheme.colorScheme.primaryContainer,
+                    color = if (benchmark.isDateRangeMode) bi.warningContainer else MaterialTheme.colorScheme.primaryContainer,
                     shape = CircleShape
                 ) {
                     Text(
-                        text = "LBP ${benchmark.anchorLabel}",
+                        text = benchmark.anchorLabel,
                         fontFamily = JetBrainsMono,
                         fontWeight = FontWeight.Bold,
                         fontSize = 10.sp,
-                        color = MaterialTheme.colorScheme.primary,
+                        color = if (benchmark.isDateRangeMode) bi.warning else MaterialTheme.colorScheme.primary,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                     )
                 }
@@ -353,19 +376,19 @@ fun AggregateBenchmarkCard(
                 AggregateMetricTile(
                     label = if (benchmark.availableW5Count in 1..4) "AVG 5W (${benchmark.availableW5Count}/5)" else "AVG 5W",
                     value = benchmark.avg5wOmset?.let { M245Formatters.compactRp(it, false) } ?: "—",
-                    subLabel = "/mgg",
+                    subLabel = if (benchmark.w5RangeLabel.isNotBlank()) benchmark.w5RangeLabel else "/mgg",
                     deltaPct = benchmark.delta5wPct,
                     modifier = Modifier.weight(1f)
                 )
                 AggregateMetricTile(
                     label = if (benchmark.availableW13Count in 1..12) "AVG 13W (${benchmark.availableW13Count}/13)" else "AVG 13W",
                     value = benchmark.avg13wOmset?.let { M245Formatters.compactRp(it, false) } ?: "—",
-                    subLabel = "/mgg",
+                    subLabel = if (benchmark.w13RangeLabel.isNotBlank()) benchmark.w13RangeLabel else "/mgg",
                     deltaPct = benchmark.delta13wPct,
                     modifier = Modifier.weight(1f)
                 )
                 AggregateMetricTile(
-                    label = benchmark.prevPeriode?.let { "LM (P$it)" } ?: "LM",
+                    label = lmLabel,
                     value = benchmark.avgLmWeeklyOmset?.let { M245Formatters.compactRp(it, false) } ?: "—",
                     subLabel = if (benchmark.lmWeeks > 0) "/mgg (${benchmark.lmWeeks}w)" else "/mgg",
                     deltaPct = benchmark.deltaLmPct,
@@ -419,7 +442,9 @@ private fun AggregateMetricTile(
                     fontFamily = JetBrainsMono,
                     fontSize = 9.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
                 )
                 if (deltaPct != null) {
                     DeltaPill(deltaPct = deltaPct)

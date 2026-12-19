@@ -102,42 +102,57 @@ object M245AnalyticsEngine {
         }
 
         val allMonths = if (knownMonths.isNotEmpty()) {
-            knownMonths
+            knownMonths.asSequence()
+                .map { M245Formatters.normalizeFiscalPeriod(it) }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .sortedWith { a, b -> comparePeriods(a, b) }
+                .toList()
         } else {
             allRows.asSequence()
-                .map { it.periode.trim() }
+                .map { M245Formatters.normalizeFiscalPeriod(it.periode) }
                 .filter { it.isNotEmpty() }
                 .distinct()
                 .sortedWith { a, b -> comparePeriods(a, b) }
                 .toList()
         }
 
+        val hasDateRange = filterState.fromDate.isNotBlank() || filterState.toDate.isNotBlank()
         val effectiveActiveMonths = if (filterState.activeMonths.isNotEmpty()) {
             filterState.activeMonths
+                .mapNotNull { M245Formatters.normalizeFiscalPeriod(it).takeIf(String::isNotEmpty) }
+                .toSet()
         } else {
             allMonths.toSet()
         }
 
-        val monthScopedRows = if (allMonths.isNotEmpty() && effectiveActiveMonths.isNotEmpty()) {
-            allRows.filter { effectiveActiveMonths.contains(it.periode.trim()) }
+        val optionScopeRows = if (!hasDateRange && allMonths.isNotEmpty() && effectiveActiveMonths.isNotEmpty()) {
+            allRows.filter {
+                val p = M245Formatters.normalizeFiscalPeriod(it.periode)
+                p.isNotEmpty() && effectiveActiveMonths.contains(p)
+            }
         } else {
             allRows
         }
 
         val availableOptions = cachedAvailableOptions
-            ?: EnumMapBuilder.buildFilterOptions(monthScopedRows, allMasterOutlets)
+            ?: EnumMapBuilder.buildFilterOptions(optionScopeRows, allMasterOutlets)
 
-        val globalFilteredRows = monthScopedRows.filter { r ->
-            UnifiedFilterEngine.matchTransaction(r, filterState)
-        }
+        // Single unified filter path shared identically with Executive (SettingsViewModel)
+        val globalFilteredRows = UnifiedFilterEngine.filterTransactions(
+            allRows = allRows,
+            global = filterState,
+            allMonths = allMonths
+        )
 
         val distinctFPeriods = allRows.asSequence()
-            .filter { it.tt == "F" && it.periode.isNotBlank() }
-            .map { it.periode.trim() }
+            .filter { it.tt == "F" }
+            .map { M245Formatters.normalizeFiscalPeriod(it.periode) }
+            .filter { it.isNotEmpty() }
             .distinct()
             .sortedWith { a, b -> comparePeriods(a, b) }
             .toList()
-        val periodWarning = if (distinctFPeriods.size in 1..2 && knownMonths.size <= 2) {
+        val periodWarning = if (distinctFPeriods.size in 1..2 && allMonths.size <= 2) {
             distinctFPeriods.size to distinctFPeriods.joinToString(", ") { M245Formatters.formatMonthLabel(it) }
         } else {
             null
@@ -654,28 +669,27 @@ object M245AnalyticsEngine {
         filterState: FilterState,
         dim: PvmDim
     ): PvmAnalysis? {
-        val selectedPeriods = filterState.selections[FilterDimension.PERIODE].orEmpty()
-        val sampleDay = filteredRows.firstOrNull()?.day ?: allRows.firstOrNull()?.day
-        val periodKeysFromFilter = selectedPeriods.mapNotNull { M245CanonicalMath.periodKey(it, sampleDay) }
-        val filteredPeriodKeys = filteredRows.mapNotNull { M245CanonicalMath.periodKey(it.periode, it.day) }.distinct()
+        val periodKeysFromActive = filterState.activeMonths.mapNotNull { M245CanonicalMath.periodKey(it) }
+        val filteredPeriodKeys = filteredRows.mapNotNull { M245CanonicalMath.periodKey(it.periode) }.distinct()
 
         val activeKey = when {
-            periodKeysFromFilter.isNotEmpty() -> periodKeysFromFilter.maxOrNull()
             filteredPeriodKeys.isNotEmpty() -> filteredPeriodKeys.maxOrNull()
+            periodKeysFromActive.isNotEmpty() -> periodKeysFromActive.maxOrNull()
             else -> null
         } ?: return null
 
-        val prevKey = when {
-            activeKey < 100 -> if (activeKey > 1) activeKey - 1 else return null
-            activeKey % 100 == 1 -> (activeKey / 100 - 1) * 100 + 12
-            else -> activeKey - 1
-        }
+        val allAvailableKeys = allRows.asSequence()
+            .mapNotNull { M245CanonicalMath.periodKey(it.periode) }
+            .distinct()
+            .sorted()
+            .toList()
+        val prevKey = allAvailableKeys.lastOrNull { it < activeKey } ?: return null
 
         val currRows = ArrayList<TransactionEntity>()
         val prevRows = ArrayList<TransactionEntity>()
         for (r in allRows) {
             if (!M245CanonicalMath.isSale(r)) continue
-            val k = M245CanonicalMath.periodKey(r.periode, r.day) ?: continue
+            val k = M245CanonicalMath.periodKey(r.periode) ?: continue
             if (k != activeKey && k != prevKey) continue
             if (!matchTransaction(r, filterState, ignoreTime = true)) continue
             if (k == activeKey) currRows.add(r) else prevRows.add(r)

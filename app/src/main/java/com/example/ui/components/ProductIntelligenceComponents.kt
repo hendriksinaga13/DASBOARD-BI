@@ -1,9 +1,11 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,13 +16,19 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -33,6 +41,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -149,70 +160,110 @@ fun ReturnRateBadge(
     )
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun ProductSummaryCard(
     row: ProductContributionRow,
     rank: Int,
     onClick: () -> Unit,
+    isSelectionMode: Boolean = false,
+    isSelected: Boolean = false,
+    onLongClick: (() -> Unit)? = null,
+    onQuickPushWhatsApp: (() -> Unit)? = null,
+    onQuickUnboughtOutlets: (() -> Unit)? = null,
+    onQuickLogPush: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val bi = LocalBiColors.current
+    val haptic = LocalHapticFeedback.current
     val borderColor = when {
+        isSelected -> MaterialTheme.colorScheme.primary
         row.returnStatus == ProductReturnStatus.KRITIS -> bi.negative.copy(alpha = 0.45f)
         row.paretoClass == ParetoClass.A -> MaterialTheme.colorScheme.primary.copy(alpha = 0.30f)
         else -> bi.borderSubtle
     }
+    val cardContainer = if (isSelected) {
+        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.22f)
+    } else {
+        MaterialTheme.colorScheme.surface
+    }
     val basisCount = if (row.usesDmpBasis) row.dmpBaseCount else row.activeOaBaseCount
     val basisLabel = if (row.usesDmpBasis) "DMP" else "OA"
+    val hasQuickActions = !isSelectionMode && (
+        onQuickPushWhatsApp != null || onQuickUnboughtOutlets != null || onQuickLogPush != null
+    )
 
     Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(0.9.dp, borderColor),
+        color = cardContainer,
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(if (isSelected) 1.5.dp else 0.9.dp, borderColor),
+        shadowElevation = if (isSelected) 1.5.dp else 0.5.dp,
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
+            .clip(RoundedCornerShape(16.dp))
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick?.let { handler ->
+                    {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        handler()
+                    }
+                }
+            )
             .testTag("product_card_${row.pcode.ifBlank { rank.toString() }}")
     ) {
         Column(
             modifier = Modifier.padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Header: Rank + Product Name + Trend Badge
+            // Header: Optional selection icon + Rank + Product Name + Trend Badge
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.Top,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Column(
+                Row(
                     modifier = Modifier
                         .weight(1f)
                         .padding(end = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(
-                        text = "#$rank · ${row.product}",
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = buildString {
-                            if (row.pcode.isNotBlank()) append("${row.pcode} · ")
-                            if (row.kemasan.isNotBlank()) append("${row.kemasan} · ")
-                            append(row.divisi.ifBlank { "—" })
-                            if (row.subbrand.isNotBlank() && row.subbrand != "—") {
-                                append(" · ${row.subbrand}")
-                            }
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    if (isSelectionMode) {
+                        Icon(
+                            imageVector = if (isSelected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                            contentDescription = if (isSelected) "SKU terpilih" else "SKU belum dipilih",
+                            tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier
+                                .padding(top = 2.dp)
+                                .size(22.dp)
+                        )
+                    }
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "#$rank · ${row.product}",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = buildString {
+                                if (row.pcode.isNotBlank()) append("${row.pcode} · ")
+                                if (row.kemasan.isNotBlank()) append("${row.kemasan} · ")
+                                append(row.divisi.ifBlank { "—" })
+                                if (row.subbrand.isNotBlank() && row.subbrand != "—") {
+                                    append(" · ${row.subbrand}")
+                                }
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
                 TrendDeltaBadge(status = row.trendStatus, delta5wPct = row.delta5wPct)
             }
@@ -273,7 +324,7 @@ fun ProductSummaryCard(
                 trackColor = MaterialTheme.colorScheme.surfaceVariant
             )
 
-            // Footer: 5W / LM weekly pace + Detail action cue
+            // Footer: 5W / LM weekly pace
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -292,20 +343,115 @@ fun ProductSummaryCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = "Detail & Belum Beli",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Icon(
-                        imageVector = Icons.Default.ChevronRight,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(16.dp)
-                    )
+                if (!hasQuickActions) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = if (isSelectionMode) {
+                                if (isSelected) "Terpilih" else "Ketuk pilih"
+                            } else {
+                                "Detail & Belum Beli"
+                            },
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        if (!isSelectionMode) {
+                            Icon(
+                                imageVector = Icons.Default.ChevronRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
                 }
             }
+
+            // 3 Clean 1-Tap Action Buttons (Dorong WA, Toko Blm Beli, Catat)
+            if (hasQuickActions) {
+                HorizontalDivider(color = bi.borderSubtle.copy(alpha = 0.7f))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (onQuickPushWhatsApp != null) {
+                        ProductQuickActionChip(
+                            icon = Icons.Default.Share,
+                            label = "Dorong WA",
+                            tint = bi.positive,
+                            container = bi.positiveContainer.copy(alpha = 0.75f),
+                            testTag = "product_quick_wa_${row.pcode.ifBlank { rank.toString() }}",
+                            onClick = onQuickPushWhatsApp,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    if (onQuickUnboughtOutlets != null) {
+                        ProductQuickActionChip(
+                            icon = Icons.Default.Storefront,
+                            label = "Blm Beli",
+                            tint = MaterialTheme.colorScheme.primary,
+                            container = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                            testTag = "product_quick_unbought_${row.pcode.ifBlank { rank.toString() }}",
+                            onClick = onQuickUnboughtOutlets,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    if (onQuickLogPush != null) {
+                        ProductQuickActionChip(
+                            icon = Icons.Default.EditNote,
+                            label = "Catat",
+                            tint = bi.info,
+                            container = bi.infoContainer.copy(alpha = 0.7f),
+                            testTag = "product_quick_log_${row.pcode.ifBlank { rank.toString() }}",
+                            onClick = onQuickLogPush,
+                            modifier = Modifier.weight(0.85f)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProductQuickActionChip(
+    icon: ImageVector,
+    label: String,
+    tint: Color,
+    container: Color,
+    testTag: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        color = container,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(0.75.dp, tint.copy(alpha = 0.25f)),
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .testTag(testTag)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = tint,
+                modifier = Modifier.size(15.dp)
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = tint,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

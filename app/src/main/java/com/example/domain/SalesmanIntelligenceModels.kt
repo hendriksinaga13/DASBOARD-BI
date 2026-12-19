@@ -13,6 +13,11 @@ enum class SalesmanTab(val label: String) {
     TIM_DIVISI("Tim / Divisi")
 }
 
+enum class SalesmanViewMode(val label: String) {
+    CARD("Kartu Coaching"),
+    TABLE("Tabel Metrik")
+}
+
 enum class SalesmanQuickFilter(val label: String) {
     ALL("Semua"),
     ON_TRACK("On-Track"),

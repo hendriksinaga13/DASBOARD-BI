@@ -26,13 +26,25 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.Deselect
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.FilterList
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.ListAlt
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.TaskAlt
 import androidx.compose.material.icons.filled.TrackChanges
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -69,18 +81,29 @@ import com.example.domain.ActivePageExportEngine
 import com.example.domain.AppTab
 import com.example.domain.BusinessInsightItem
 import com.example.domain.CompetitorSurveyPrefill
+import com.example.domain.DailyHubTab
 import com.example.domain.DashboardUiState
+import com.example.domain.EveningRecapSummary
 import com.example.domain.FilterDimension
 import com.example.domain.FilterScope
+import com.example.domain.FilterStateCodec
 import com.example.domain.HomeSubTab
+import com.example.domain.IncomingShareIntentPayload
 import com.example.domain.InsightTarget
 import com.example.domain.LocalFilterState
 import com.example.domain.M245Formatters
+import com.example.domain.MorningBriefingSummary
+import com.example.domain.OutletMonitoringRow
 import com.example.domain.OutletTab
+import com.example.domain.ProductContributionRow
+import com.example.domain.ProductPushEngine
+import com.example.domain.SalesmanPerformanceRow
 import com.example.domain.StockCardPrefill
 import com.example.domain.TransTypeFilter
 import com.example.domain.settings.SettingModule
 import com.example.ui.components.ActiveFilterBar
+import com.example.ui.components.BulkInsightStatusDialog
+import com.example.ui.components.BulkOutletStatusDialog
 import com.example.ui.components.CompetitorSurveyFormSheet
 import com.example.ui.components.DailyActivityFormSheet
 import com.example.ui.components.DailyActivityShareSheet
@@ -100,7 +123,13 @@ import com.example.ui.components.QuickMonthPillStrip
 import com.example.ui.components.RayonAuditSheet
 import com.example.ui.components.SalesmanProfileDetailSheet
 import com.example.ui.components.SalesmanReportSheet
+import com.example.ui.components.SelectedInsightsSummaryPage
+import com.example.ui.components.SelectedOutletsSummaryPage
+import com.example.ui.components.SelectedSalesmenComparisonPage
+import com.example.ui.components.SelectedSkusSummaryPage
+import com.example.ui.components.ShareReceiverSheet
 import com.example.ui.components.ShareReportSheet
+import com.example.ui.components.SharedOutletNotePickerDialog
 import com.example.ui.components.SkuProfileDetailSheet
 import com.example.ui.components.StockCardFormSheet
 import com.example.ui.screens.CompetitorSurveyScreen
@@ -111,6 +140,7 @@ import com.example.ui.screens.ExecutiveDashboardScreen
 import com.example.ui.screens.FocusProductSettingScreen
 import com.example.ui.screens.IncentiveSettingScreen
 import com.example.ui.screens.InsightScreen
+import com.example.ui.screens.MorningBriefingScreen
 import com.example.ui.screens.MustHaveSettingScreen
 import com.example.ui.screens.NplSettingScreen
 import com.example.ui.screens.OutletScreen
@@ -129,12 +159,22 @@ import kotlinx.coroutines.launch
 @Composable
 fun M245App(
     viewModel: DashboardViewModel = viewModel(),
-    settingsViewModel: SettingsViewModel = viewModel()
+    settingsViewModel: SettingsViewModel = viewModel(),
+    incomingShare: IncomingShareIntentPayload? = null,
+    onConsumeIncomingShare: (Long) -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val settingsState by settingsViewModel.state.collectAsStateWithLifecycle()
     val settingsSnackbar by settingsViewModel.snackbarMessage.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(incomingShare?.batchId) {
+        val payload = incomingShare
+        if (payload != null && payload.hasContent) {
+            viewModel.handleIncomingShare(payload)
+            onConsumeIncomingShare(payload.batchId)
+        }
+    }
 
     M245Theme(themeMode = uiState.themeMode) {
 
@@ -336,8 +376,46 @@ fun M245App(
             AppTab.OUTLET,
             AppTab.SALESMAN,
             AppTab.PRODUK,
-            AppTab.INSIGHT
+            AppTab.INSIGHT,
+            AppTab.MORNING_BRIEFING
         )
+    val shouldComputeMorningBriefing =
+        uiState.activeTab == AppTab.MORNING_BRIEFING ||
+            (uiState.activeTab == AppTab.OVERVIEW && uiState.homeSubTab == HomeSubTab.EXECUTIVE)
+    val morningBriefingSummary = remember(
+        shouldComputeMorningBriefing,
+        uiState.computed,
+        uiState.filterState,
+        uiState.morningBriefingSentToday,
+        uiState.morningBriefingRayonBySalesman,
+        uiState.outletFollowUps,
+        settingsState.executiveSummary
+    ) {
+        if (shouldComputeMorningBriefing) {
+            viewModel.buildMorningBriefingSummary(settingsState.executiveSummary)
+        } else {
+            MorningBriefingSummary()
+        }
+    }
+    val eveningRecapSummary = remember(
+        shouldComputeMorningBriefing,
+        morningBriefingSummary,
+        uiState.computed,
+        uiState.dailyActivities,
+        uiState.stockCards,
+        uiState.competitorSurveys,
+        uiState.eveningRecapSentToday,
+        settingsState.executiveSummary
+    ) {
+        if (shouldComputeMorningBriefing) {
+            viewModel.buildEveningRecapSummary(
+                executiveSummary = settingsState.executiveSummary,
+                morningBriefingSummary = morningBriefingSummary
+            )
+        } else {
+            EveningRecapSummary()
+        }
+    }
     val showActiveFilterStrip = uiState.activeTab != AppTab.PENGATURAN &&
         uiState.activeTab != AppTab.DATA &&
         uiState.activeTab != AppTab.DAILY_ACTIVITY &&
@@ -352,14 +430,123 @@ fun M245App(
                         uiState.filterState.activeMonths.size < uiState.computed.allMonths.size
                     )
             )
+    var outletFilteredRows by remember { mutableStateOf<List<OutletMonitoringRow>>(emptyList()) }
+    val isOutletSelectionActive = uiState.activeTab == AppTab.OUTLET && uiState.selectedOutletKeys.isNotEmpty()
+    val isSelectedOutletsPageVisible = isOutletSelectionActive && uiState.showSelectedOutletsPage
+    val selectedOutletRows = remember(uiState.selectedOutletKeys, outletFilteredRows, uiState.computed.outletRowsSemua) {
+        if (uiState.selectedOutletKeys.isEmpty()) {
+            emptyList()
+        } else {
+            val byKey = uiState.computed.outletRowsSemua.associateBy { it.key }
+            val ordered = mutableListOf<OutletMonitoringRow>()
+            val seen = HashSet<String>()
+            for (row in outletFilteredRows) {
+                if (row.key in uiState.selectedOutletKeys && seen.add(row.key)) {
+                    ordered.add(row)
+                }
+            }
+            for (key in uiState.selectedOutletKeys) {
+                if (seen.add(key)) {
+                    byKey[key]?.let { ordered.add(it) }
+                }
+            }
+            ordered
+        }
+    }
+    val allVisibleOutletsSelected = outletFilteredRows.isNotEmpty() &&
+        outletFilteredRows.all { it.key in uiState.selectedOutletKeys }
+
+    var salesmanFilteredRows by remember { mutableStateOf<List<SalesmanPerformanceRow>>(emptyList()) }
+    val isSalesmanSelectionActive = uiState.activeTab == AppTab.SALESMAN && uiState.selectedSalesmanNames.isNotEmpty()
+    val isSelectedSalesmenPageVisible = isSalesmanSelectionActive && uiState.showSelectedSalesmenPage
+    val selectedSalesmanRows = remember(uiState.selectedSalesmanNames, salesmanFilteredRows, uiState.computed.salesmanTable) {
+        if (uiState.selectedSalesmanNames.isEmpty()) {
+            emptyList()
+        } else {
+            val byName = uiState.computed.salesmanTable.associateBy { it.salesman }
+            val ordered = mutableListOf<SalesmanPerformanceRow>()
+            val seen = HashSet<String>()
+            for (row in salesmanFilteredRows) {
+                if (row.salesman in uiState.selectedSalesmanNames && seen.add(row.salesman)) {
+                    ordered.add(row)
+                }
+            }
+            for (name in uiState.selectedSalesmanNames) {
+                if (seen.add(name)) {
+                    byName[name]?.let { ordered.add(it) }
+                }
+            }
+            ordered
+        }
+    }
+    val allVisibleSalesmenSelected = salesmanFilteredRows.isNotEmpty() &&
+        salesmanFilteredRows.all { it.salesman in uiState.selectedSalesmanNames }
+
+    var productFilteredRows by remember { mutableStateOf<List<ProductContributionRow>>(emptyList()) }
+    val isProductSelectionActive = uiState.activeTab == AppTab.PRODUK && uiState.selectedSkuKeys.isNotEmpty()
+    val isSelectedSkusPageVisible = isProductSelectionActive && uiState.showSelectedSkusPage
+    val selectedSkuRows = remember(uiState.selectedSkuKeys, productFilteredRows, uiState.computed.productTable) {
+        if (uiState.selectedSkuKeys.isEmpty()) {
+            emptyList()
+        } else {
+            val byKey = uiState.computed.productTable.associateBy { ProductPushEngine.skuKeyOf(it) }
+            val ordered = mutableListOf<ProductContributionRow>()
+            val seen = HashSet<String>()
+            for (row in productFilteredRows) {
+                val key = ProductPushEngine.skuKeyOf(row)
+                if (key in uiState.selectedSkuKeys && seen.add(key)) {
+                    ordered.add(row)
+                }
+            }
+            for (key in uiState.selectedSkuKeys) {
+                if (seen.add(key)) {
+                    byKey[key]?.let { ordered.add(it) }
+                }
+            }
+            ordered
+        }
+    }
+    val allVisibleSkusSelected = productFilteredRows.isNotEmpty() &&
+        productFilteredRows.all { ProductPushEngine.skuKeyOf(it) in uiState.selectedSkuKeys }
+
+    var insightFilteredRows by remember { mutableStateOf<List<BusinessInsightItem>>(emptyList()) }
+    val isInsightSelectionActive = uiState.activeTab == AppTab.INSIGHT && uiState.selectedInsightKeys.isNotEmpty()
+    val isSelectedInsightsPageVisible = isInsightSelectionActive && uiState.showSelectedInsightsPage
+    val selectedInsightRows = remember(uiState.selectedInsightKeys, insightFilteredRows, uiState.insights) {
+        if (uiState.selectedInsightKeys.isEmpty()) {
+            emptyList()
+        } else {
+            val byKey = uiState.insights.associateBy { it.key }
+            val ordered = mutableListOf<BusinessInsightItem>()
+            val seen = HashSet<String>()
+            for (row in insightFilteredRows) {
+                if (row.key in uiState.selectedInsightKeys && seen.add(row.key)) {
+                    ordered.add(row)
+                }
+            }
+            for (key in uiState.selectedInsightKeys) {
+                if (seen.add(key)) {
+                    byKey[key]?.let { ordered.add(it) }
+                }
+            }
+            ordered
+        }
+    }
+    val allVisibleInsightsSelected = insightFilteredRows.isNotEmpty() &&
+        insightFilteredRows.all { it.key in uiState.selectedInsightKeys }
+
+    val isAnySelectionActive = isOutletSelectionActive || isSalesmanSelectionActive || isProductSelectionActive || isInsightSelectionActive
+    val isAnySelectedSubPageVisible = isSelectedOutletsPageVisible || isSelectedSalesmenPageVisible || isSelectedSkusPageVisible || isSelectedInsightsPageVisible
+
     val activePageName = remember(uiState.activeTab, uiState.homeSubTab, uiState.outletTab, settingsState.activeModule) {
         ActivePageExportEngine.activePageDisplayName(uiState, settingsState.activeModule)
     }
-    val showFloatingShare = !(uiState.activeTab == AppTab.PENGATURAN && settingsState.hasActiveEditor)
+    val showFloatingShare = !(uiState.activeTab == AppTab.PENGATURAN && settingsState.hasActiveEditor) &&
+        !isAnySelectionActive
 
     ModalNavigationDrawer(
         drawerState = drawerState,
-        gesturesEnabled = !isShareMenuExpanded,
+        gesturesEnabled = !isShareMenuExpanded && !isAnySelectionActive,
         drawerContent = {
             M245NavigationDrawerSheet(
                 uiState = uiState,
@@ -408,61 +595,136 @@ fun M245App(
                     )
                 },
                 topBar = {
-                    Column {
-                        M245TopBar(
-                            uiState = uiState,
-                            currentLocalFilterCount = currentLocalFilter?.activeCount ?: 0,
-                            onOpenDrawer = {
-                                isShareMenuExpanded = false
-                                drawerScope.launch { drawerState.open() }
-                            },
-                            onOpenMonthPicker = { viewModel.setShowMonthPicker(true) },
-                            onToggleFilter = { viewModel.setFilterSheetVisible(true) }
-                        )
-                        if (showQuickMonthStrip) {
-                            QuickMonthPillStrip(
-                                allMonths = uiState.computed.allMonths,
-                                activeMonths = uiState.filterState.activeMonths,
-                                onToggleMonth = viewModel::toggleActiveMonth,
-                                onToggleAllMonths = viewModel::toggleAllActiveMonths
+                    if (!isAnySelectedSubPageVisible) {
+                        Column {
+                            when {
+                                isOutletSelectionActive -> {
+                                    OutletSelectionTopBar(
+                                        selectedCount = selectedOutletRows.size,
+                                        visibleCount = outletFilteredRows.size,
+                                        allVisibleSelected = allVisibleOutletsSelected,
+                                        isSharingMissionImages = uiState.isSharingOutletMissionImages,
+                                        onClearSelection = viewModel::clearOutletSelection,
+                                        onShareWhatsApp = { viewModel.shareOutletFollowUpWhatsApp(selectedOutletRows) },
+                                        onShareMissionImages = { viewModel.shareOutletMissionImages(selectedOutletRows, false) },
+                                        onExportCsv = { viewModel.exportOutletMonitoringCsv(selectedOutletRows) },
+                                        onOpenBulkStatus = { viewModel.setShowBulkOutletStatusDialog(true) },
+                                        onToggleSelectAll = {
+                                            viewModel.selectAllOrClearOutlets(outletFilteredRows.map { it.key })
+                                        },
+                                        onOpenSelectedSummaryPage = { viewModel.setShowSelectedOutletsPage(true) }
+                                    )
+                                }
+                                isSalesmanSelectionActive -> {
+                                    SalesmanSelectionTopBar(
+                                        selectedCount = selectedSalesmanRows.size,
+                                        visibleCount = salesmanFilteredRows.size,
+                                        allVisibleSelected = allVisibleSalesmenSelected,
+                                        onClearSelection = viewModel::clearSalesmanSelection,
+                                        onShareWhatsApp = { viewModel.shareSelectedSalesmenRankingWhatsApp(selectedSalesmanRows) },
+                                        onOpenComparisonPage = { viewModel.setShowSelectedSalesmenPage(true) },
+                                        onExportCsv = { viewModel.exportSelectedSalesmenCsv(selectedSalesmanRows) },
+                                        onToggleSelectAll = {
+                                            viewModel.selectAllOrClearSalesmen(salesmanFilteredRows.map { it.salesman })
+                                        }
+                                    )
+                                }
+                                isProductSelectionActive -> {
+                                    ProductSelectionTopBar(
+                                        selectedCount = selectedSkuRows.size,
+                                        visibleCount = productFilteredRows.size,
+                                        allVisibleSelected = allVisibleSkusSelected,
+                                        onClearSelection = viewModel::clearSkuSelection,
+                                        onShareWhatsApp = { viewModel.shareSelectedSkusPushWhatsApp(selectedSkuRows) },
+                                        onOpenSummaryPage = { viewModel.setShowSelectedSkusPage(true) },
+                                        onExportCsv = { viewModel.exportSelectedSkusCsv(selectedSkuRows) },
+                                        onToggleSelectAll = {
+                                            viewModel.selectAllOrClearSkus(
+                                                productFilteredRows.map { ProductPushEngine.skuKeyOf(it) }
+                                            )
+                                        }
+                                    )
+                                }
+                                isInsightSelectionActive -> {
+                                    InsightSelectionTopBar(
+                                        selectedCount = selectedInsightRows.size,
+                                        visibleCount = insightFilteredRows.size,
+                                        allVisibleSelected = allVisibleInsightsSelected,
+                                        onClearSelection = viewModel::clearInsightSelection,
+                                        onShareWhatsApp = { viewModel.shareSelectedInsightsBriefingWhatsApp(selectedInsightRows) },
+                                        onOpenBulkStatus = { viewModel.setShowBulkInsightStatusDialog(true) },
+                                        onExportCsv = { viewModel.exportSelectedInsightsCsv(selectedInsightRows) },
+                                        onToggleSelectAll = {
+                                            viewModel.selectAllOrClearInsights(insightFilteredRows.map { it.key })
+                                        },
+                                        onOpenSummaryPage = { viewModel.setShowSelectedInsightsPage(true) }
+                                    )
+                                }
+                                else -> {
+                                    M245TopBar(
+                                        uiState = uiState,
+                                        currentLocalFilterCount = currentLocalFilter?.activeCount ?: 0,
+                                        onOpenDrawer = {
+                                            isShareMenuExpanded = false
+                                            drawerScope.launch { drawerState.open() }
+                                        },
+                                        onOpenMonthPicker = { viewModel.setShowMonthPicker(true) },
+                                        onToggleFilter = { viewModel.setFilterSheetVisible(true) }
+                                    )
+                                }
+                            }
+                            if (showQuickMonthStrip && !isAnySelectionActive) {
+                                QuickMonthPillStrip(
+                                    allMonths = uiState.computed.allMonths,
+                                    activeMonths = uiState.filterState.activeMonths,
+                                    isDateRangeActive = uiState.filterState.fromDate.isNotBlank() || uiState.filterState.toDate.isNotBlank(),
+                                    dateRangeLabel = if (uiState.filterState.fromDate.isNotBlank() || uiState.filterState.toDate.isNotBlank()) {
+                                        FilterStateCodec.formatDateRangeChip(uiState.filterState.fromDate, uiState.filterState.toDate)
+                                    } else {
+                                        ""
+                                    },
+                                    onClearDateRange = viewModel::clearGlobalDateRange,
+                                    onToggleMonth = viewModel::toggleActiveMonth,
+                                    onToggleAllMonths = viewModel::toggleAllActiveMonths
+                                )
+                            }
+                            if (uiState.isComputing) {
+                                LinearProgressIndicator(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(2.dp)
+                                )
+                            }
+                            AnimatedVisibility(visible = showActiveFilterStrip && !isAnySelectionActive) {
+                                ActiveFilterBar(
+                                    filterState = uiState.filterState,
+                                    allMonths = uiState.computed.allMonths,
+                                    currentScope = currentFilterScope,
+                                    currentLocalFilter = currentLocalFilter,
+                                    activePresetName = activePresetName,
+                                    onOpenGlobalFilter = { viewModel.setFilterSheetVisible(true) },
+                                    onOpenMonthPicker = { viewModel.setShowMonthPicker(true) },
+                                    onClearQuery = { viewModel.setSearchQuery("") },
+                                    onClearTransType = { viewModel.setTransType(TransTypeFilter.ALL) },
+                                    onClearDateRange = viewModel::clearGlobalDateRange,
+                                    onOpenGlobalDimension = { dim -> viewModel.openDimensionFilter(dim, null) },
+                                    onRemoveGlobalDimension = viewModel::removeGlobalDimension,
+                                    onOpenLocalDimension = { scope, dim -> viewModel.openDimensionFilter(dim, scope) },
+                                    onRemoveLocalDimension = viewModel::removeLocalDimension,
+                                    onResetAll = viewModel::resetFilters
+                                )
+                            }
+                            M245HydrationProgressPill(
+                                visible = uiState.isHydratingHistory,
+                                progress = uiState.hydrationProgress,
+                                loadedRows = uiState.hydratedRowCount,
+                                totalRows = uiState.totalHydrationRowCount
+                            )
+                            HorizontalDivider(
+                                thickness = 0.75.dp,
+                                color = LocalBiColors.current.borderSubtle.copy(alpha = 0.7f)
                             )
                         }
-                        if (uiState.isComputing) {
-                            LinearProgressIndicator(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(2.dp)
-                            )
-                        }
-                        AnimatedVisibility(visible = showActiveFilterStrip) {
-                            ActiveFilterBar(
-                                filterState = uiState.filterState,
-                                allMonths = uiState.computed.allMonths,
-                                currentScope = currentFilterScope,
-                                currentLocalFilter = currentLocalFilter,
-                                activePresetName = activePresetName,
-                                onOpenGlobalFilter = { viewModel.setFilterSheetVisible(true) },
-                                onOpenMonthPicker = { viewModel.setShowMonthPicker(true) },
-                                onClearQuery = { viewModel.setSearchQuery("") },
-                                onClearTransType = { viewModel.setTransType(TransTypeFilter.ALL) },
-                                onClearDateRange = viewModel::clearGlobalDateRange,
-                                onOpenGlobalDimension = { dim -> viewModel.openDimensionFilter(dim, null) },
-                                onRemoveGlobalDimension = viewModel::removeGlobalDimension,
-                                onOpenLocalDimension = { scope, dim -> viewModel.openDimensionFilter(dim, scope) },
-                                onRemoveLocalDimension = viewModel::removeLocalDimension,
-                                onResetAll = viewModel::resetFilters
-                            )
-                        }
-                        M245HydrationProgressPill(
-                            visible = uiState.isHydratingHistory,
-                            progress = uiState.hydrationProgress,
-                            loadedRows = uiState.hydratedRowCount,
-                            totalRows = uiState.totalHydrationRowCount
-                        )
-                        HorizontalDivider(
-                            thickness = 0.75.dp,
-                            color = LocalBiColors.current.borderSubtle.copy(alpha = 0.7f)
-                        )
                     }
                 }
             ) { innerPadding ->
@@ -494,7 +756,13 @@ fun M245App(
                                             settingsViewModel.openModule(module)
                                             viewModel.selectTab(AppTab.PENGATURAN)
                                         },
-                                        onExportExecutiveCsv = settingsViewModel::exportExecutiveAchievementCsv,
+                                        onExportExecutiveCsv = {
+                                            if (settingsState.executiveSummary.totalCommercialActiveCount > 0) {
+                                                settingsViewModel.exportExecutiveAchievementCsv()
+                                            } else {
+                                                viewModel.exportFilteredTransactionsCsv()
+                                            }
+                                        },
                                         onOpenSalesmanDetail = viewModel::openEntityDetail,
                                         onOpenOutletDetail = viewModel::openOutletDetail,
                                         onOpenLocalDimension = { dim -> viewModel.openDimensionFilter(dim, FilterScope.EXECUTIVE) },
@@ -506,6 +774,18 @@ fun M245App(
                                         onLoadDemoData = viewModel::loadDemoData,
                                         onInsightClick = viewModel::openInsightDetail,
                                         onOpenAllInsights = { viewModel.selectTab(AppTab.INSIGHT) },
+                                        morningBriefingSummary = morningBriefingSummary,
+                                        eveningRecapSummary = eveningRecapSummary,
+                                        onOpenMorningBriefing = { viewModel.openDailyHub(DailyHubTab.PAGI) },
+                                        onOpenEveningRecap = { viewModel.openDailyHub(DailyHubTab.SORE) },
+                                        onJumpOutletDrop = viewModel::jumpFromHomeToOutletDrop,
+                                        onJumpOutletNotYet = viewModel::jumpFromHomeToOutletNotYet,
+                                        onJumpSalesmanCritical = viewModel::jumpFromHomeToSalesmanCritical,
+                                        onJumpProductFalling = viewModel::jumpFromHomeToProductFalling,
+                                        onJumpProductHighReturn = viewModel::jumpFromHomeToProductHighReturn,
+                                        onShareExecutiveWhatsApp = {
+                                            viewModel.shareHomeExecutiveSummaryWhatsApp(settingsState.executiveSummary)
+                                        },
                                         modifier = Modifier.weight(1f)
                                     )
                                 }
@@ -518,6 +798,7 @@ fun M245App(
                                 } else {
                                     OverviewScreen(
                                         uiState = uiState,
+                                        executiveSummary = settingsState.executiveSummary,
                                         nplEvaluations = settingsState.overviewNplEvals,
                                         onOpenNplSettings = {
                                             settingsViewModel.openModule(SettingModule.NPL)
@@ -538,6 +819,21 @@ fun M245App(
                                         onNavigateTab = viewModel::selectTab,
                                         onInsightClick = viewModel::openInsightDetail,
                                         onOpenAllInsights = { viewModel.selectTab(AppTab.INSIGHT) },
+                                        onJumpOutletDrop = viewModel::jumpFromHomeToOutletDrop,
+                                        onJumpOutletNotYet = viewModel::jumpFromHomeToOutletNotYet,
+                                        onJumpSalesmanCritical = viewModel::jumpFromHomeToSalesmanCritical,
+                                        onJumpProductFalling = viewModel::jumpFromHomeToProductFalling,
+                                        onJumpProductHighReturn = viewModel::jumpFromHomeToProductHighReturn,
+                                        onShareHomeWhatsApp = {
+                                            viewModel.shareHomeExecutiveSummaryWhatsApp(settingsState.executiveSummary)
+                                        },
+                                        onOpenMorningBriefing = { viewModel.openDailyHub(DailyHubTab.PAGI) },
+                                        onOpenEveningRecap = { viewModel.openDailyHub(DailyHubTab.SORE) },
+                                        onOpenTargetSettings = {
+                                            settingsViewModel.openModule(SettingModule.TARGET)
+                                            viewModel.selectTab(AppTab.PENGATURAN)
+                                        },
+                                        onExportCsv = viewModel::exportFilteredTransactionsCsv,
                                         modifier = Modifier.weight(1f)
                                     )
                                 }
@@ -546,6 +842,19 @@ fun M245App(
 
                         AppTab.OUTLET -> if (uiState.isInitialLoading || uiState.computingTabs.contains(AppTab.OUTLET)) {
                             M245TableScreenSkeleton(subtitle = "Menyiapkan daftar Outlet & 5W/13W…")
+                        } else if (isSelectedOutletsPageVisible && selectedOutletRows.isNotEmpty()) {
+                            SelectedOutletsSummaryPage(
+                                selectedRows = selectedOutletRows,
+                                followUps = uiState.outletFollowUps,
+                                isSharingMissionImages = uiState.isSharingOutletMissionImages,
+                                onBack = { viewModel.setShowSelectedOutletsPage(false) },
+                                onRemoveFromSelection = viewModel::toggleOutletSelection,
+                                onOpenOutletProfile = viewModel::openOutletDetail,
+                                onShareWhatsApp = viewModel::shareOutletFollowUpWhatsApp,
+                                onShareMissionImages = { rows -> viewModel.shareOutletMissionImages(rows, false) },
+                                onExportCsv = viewModel::exportOutletMonitoringCsv,
+                                onOpenBulkStatus = { viewModel.setShowBulkOutletStatusDialog(true) }
+                            )
                         } else {
                             OutletScreen(
                                 uiState = uiState,
@@ -566,6 +875,13 @@ fun M245App(
                                 onRemoveLocalDimension = { dim -> viewModel.removeLocalDimension(FilterScope.OUTLET, dim) },
                                 onPromoteLocalToGlobal = { viewModel.promoteLocalFilterToGlobal(FilterScope.OUTLET) },
                                 onOpenGlobalFilter = { viewModel.setFilterSheetVisible(true) },
+                                onQuickWhatsAppOutlet = viewModel::shareSingleOutletInstructionWhatsApp,
+                                onSaveQuickOutletAction = viewModel::saveQuickOutletAction,
+                                selectedOutletKeys = uiState.selectedOutletKeys,
+                                onStartOutletSelection = viewModel::startOutletSelection,
+                                onToggleOutletSelection = viewModel::toggleOutletSelection,
+                                onClearOutletSelection = viewModel::clearOutletSelection,
+                                onFilteredRowsChange = { outletFilteredRows = it },
                                 onOpenFilePicker = openDocumentPicker,
                                 onLoadDemoData = viewModel::loadDemoData
                             )
@@ -573,10 +889,21 @@ fun M245App(
 
                         AppTab.SALESMAN -> if (uiState.isInitialLoading || uiState.computingTabs.contains(AppTab.SALESMAN)) {
                             M245TableScreenSkeleton(subtitle = "Menyiapkan performa tim Salesman…")
+                        } else if (isSelectedSalesmenPageVisible && selectedSalesmanRows.isNotEmpty()) {
+                            SelectedSalesmenComparisonPage(
+                                selectedRows = selectedSalesmanRows,
+                                isSinglePeriodScope = uiState.computed.salesmanPortfolioKpi.isSinglePeriodScope,
+                                onBack = { viewModel.setShowSelectedSalesmenPage(false) },
+                                onRemoveFromSelection = viewModel::toggleSalesmanSelection,
+                                onOpenSalesmanProfile = viewModel::openSalesmanProfile,
+                                onShareWhatsApp = viewModel::shareSelectedSalesmenRankingWhatsApp,
+                                onExportCsv = viewModel::exportSelectedSalesmenCsv
+                            )
                         } else {
                             SalesmanScreen(
                                 uiState = uiState,
                                 onSalesmanTabChange = viewModel::setSalesmanTab,
+                                onSalesmanViewModeChange = viewModel::setSalesmanViewMode,
                                 onQuickFilterChange = viewModel::setSalesmanQuickFilter,
                                 onToggleSort = viewModel::toggleSalesmanSort,
                                 onSearchQueryChange = viewModel::setSalesmanSearchQuery,
@@ -584,6 +911,14 @@ fun M245App(
                                 onTeamDrillDown = viewModel::drillDownSalesmanTeamOrDivision,
                                 onExportCsv = viewModel::exportSalesmanCsv,
                                 onOpenSalesmanReport = viewModel::openSalesmanReport,
+                                onQuickWhatsAppSalesman = viewModel::shareSingleSalesmanCoachingWhatsApp,
+                                onQuickUrgentOutlets = viewModel::jumpToSalesmanUrgentOutlets,
+                                onSaveQuickCoachingActivity = viewModel::saveQuickSalesmanCoachingActivity,
+                                selectedSalesmanNames = uiState.selectedSalesmanNames,
+                                onStartSalesmanSelection = viewModel::startSalesmanSelection,
+                                onToggleSalesmanSelection = viewModel::toggleSalesmanSelection,
+                                onClearSalesmanSelection = viewModel::clearSalesmanSelection,
+                                onFilteredSalesmenChange = { salesmanFilteredRows = it },
                                 onOpenLocalDimension = { dim -> viewModel.openDimensionFilter(dim, FilterScope.SALESMAN) },
                                 onResetLocalFilter = { viewModel.resetLocalFilter(FilterScope.SALESMAN) },
                                 onRemoveLocalDimension = { dim -> viewModel.removeLocalDimension(FilterScope.SALESMAN, dim) },
@@ -596,6 +931,15 @@ fun M245App(
 
                         AppTab.PRODUK -> if (uiState.isInitialLoading || uiState.computingTabs.contains(AppTab.PRODUK)) {
                             M245TableScreenSkeleton(subtitle = "Menyiapkan kontribusi SKU & Produk…")
+                        } else if (isSelectedSkusPageVisible && selectedSkuRows.isNotEmpty()) {
+                            SelectedSkusSummaryPage(
+                                selectedRows = selectedSkuRows,
+                                onBack = { viewModel.setShowSelectedSkusPage(false) },
+                                onRemoveFromSelection = viewModel::toggleSkuSelection,
+                                onOpenSkuProfile = viewModel::openSkuProfile,
+                                onShareWhatsApp = viewModel::shareSelectedSkusPushWhatsApp,
+                                onExportCsv = viewModel::exportSelectedSkusCsv
+                            )
                         } else {
                             ProductScreen(
                                 uiState = uiState,
@@ -614,6 +958,13 @@ fun M245App(
                                 onRemoveLocalDimension = { dim -> viewModel.removeLocalDimension(FilterScope.PRODUK, dim) },
                                 onPromoteLocalToGlobal = { viewModel.promoteLocalFilterToGlobal(FilterScope.PRODUK) },
                                 onOpenGlobalFilter = { viewModel.setFilterSheetVisible(true) },
+                                onQuickPushWhatsApp = viewModel::shareSingleSkuPushWhatsApp,
+                                onSaveQuickSkuPushActivity = viewModel::saveQuickSkuPushActivity,
+                                selectedSkuKeys = uiState.selectedSkuKeys,
+                                onStartSkuSelection = viewModel::startSkuSelection,
+                                onToggleSkuSelection = viewModel::toggleSkuSelection,
+                                onClearSkuSelection = viewModel::clearSkuSelection,
+                                onFilteredSkusChange = { productFilteredRows = it },
                                 onOpenFilePicker = openDocumentPicker,
                                 onLoadDemoData = viewModel::loadDemoData
                             )
@@ -740,6 +1091,20 @@ fun M245App(
 
                         AppTab.INSIGHT -> if (uiState.isInitialLoading || uiState.isInsightsComputing || uiState.computingTabs.contains(AppTab.INSIGHT)) {
                             M245TableScreenSkeleton(subtitle = "Menyusun insight prioritas cabang…")
+                        } else if (isSelectedInsightsPageVisible && selectedInsightRows.isNotEmpty()) {
+                            SelectedInsightsSummaryPage(
+                                selectedItems = selectedInsightRows,
+                                onBack = { viewModel.setShowSelectedInsightsPage(false) },
+                                onRemoveFromSelection = viewModel::toggleInsightSelection,
+                                onJumpToTarget = { item ->
+                                    viewModel.setShowSelectedInsightsPage(false)
+                                    viewModel.clearInsightSelection()
+                                    jumpToInsightTarget(item)
+                                },
+                                onShareWhatsApp = viewModel::shareSelectedInsightsBriefingWhatsApp,
+                                onOpenBulkStatus = { viewModel.setShowBulkInsightStatusDialog(true) },
+                                onExportCsv = viewModel::exportSelectedInsightsCsv
+                            )
                         } else {
                             InsightScreen(
                                 insights = uiState.insights,
@@ -747,10 +1112,18 @@ fun M245App(
                                 hasSourceData = uiState.computed.totalRowCount > 0 || uiState.competitorSurveys.isNotEmpty(),
                                 onInsightClick = viewModel::openInsightDetail,
                                 onQuickToggleDone = viewModel::quickToggleInsightDone,
+                                onQuickCycleStatus = viewModel::quickCycleInsightStatus,
+                                onShareSingleWhatsApp = viewModel::shareSingleInsightWhatsApp,
+                                onSaveQuickInsightActivity = viewModel::saveQuickInsightDailyActivity,
                                 onJumpToTarget = jumpToInsightTarget,
                                 onShareBriefingWhatsApp = viewModel::shareInsightBriefingWhatsApp,
                                 onExportCsv = viewModel::exportInsightsCsv,
-                                onNavigateData = { viewModel.selectTab(AppTab.DATA) }
+                                onNavigateData = { viewModel.selectTab(AppTab.DATA) },
+                                selectedInsightKeys = uiState.selectedInsightKeys,
+                                onStartInsightSelection = viewModel::startInsightSelection,
+                                onToggleInsightSelection = viewModel::toggleInsightSelection,
+                                onClearInsightSelection = viewModel::clearInsightSelection,
+                                onFilteredInsightsChange = { insightFilteredRows = it }
                             )
                         }
 
@@ -779,6 +1152,43 @@ fun M245App(
                             onShareToBoss = viewModel::openDailyActivityShare,
                             isSharing = uiState.isSharingDailyActivity
                         )
+
+                        AppTab.MORNING_BRIEFING -> if (uiState.isInitialLoading || settingsState.isComputing || uiState.computingTabs.contains(AppTab.MORNING_BRIEFING)) {
+                            M245DashboardSkeleton(
+                                subtitle = "Menyusun Briefing Pagi & Evaluasi Sore…"
+                            )
+                        } else {
+                            MorningBriefingScreen(
+                                activeHubTab = uiState.dailyHubTab,
+                                onSelectHubTab = viewModel::setDailyHubTab,
+                                summary = morningBriefingSummary,
+                                eveningSummary = eveningRecapSummary,
+                                supervisorNote = uiState.morningBriefingNote,
+                                sendingSalesman = uiState.morningBriefingSendingSalesman,
+                                eveningNote = uiState.eveningRecapNote,
+                                eveningOptions = uiState.eveningRecapOptions,
+                                isSendingEveningRecap = uiState.isSendingEveningRecap,
+                                onNoteChange = viewModel::setMorningBriefingNote,
+                                onSelectSalesmanRayon = viewModel::setMorningBriefingSalesmanRayon,
+                                onToggleSent = viewModel::toggleMorningBriefingSent,
+                                onResetSentToday = viewModel::resetMorningBriefingSentToday,
+                                onSendPosterPng = viewModel::sendMorningBriefingPoster,
+                                onSendWhatsAppText = viewModel::sendMorningBriefingText,
+                                onShareTeamRecap = viewModel::shareTeamMorningBriefingRecap,
+                                onEveningNoteChange = viewModel::setEveningRecapNote,
+                                onEveningOptionsChange = viewModel::setEveningRecapOptions,
+                                onToggleEveningSentToday = viewModel::toggleEveningRecapSentToday,
+                                onSendEveningPosterPng = { viewModel.sendEveningRecapPosterPng(eveningRecapSummary) },
+                                onSendEveningWhatsAppText = { viewModel.sendEveningRecapWhatsAppText(eveningRecapSummary) },
+                                onOpenDailyActivity = { viewModel.selectTab(AppTab.DAILY_ACTIVITY) },
+                                onOpenStockCard = { viewModel.selectTab(AppTab.STOCK_CARD) },
+                                onOpenCompetitorSurvey = { viewModel.selectTab(AppTab.SURVEY) },
+                                onOpenOutletDetail = viewModel::openOutletDetail,
+                                onOpenFilePicker = openDocumentPicker,
+                                onLoadDemoData = viewModel::loadDemoData,
+                                onBackToExecutive = { viewModel.selectTab(AppTab.OVERVIEW) }
+                            )
+                        }
 
                         AppTab.STOCK_CARD -> StockCardScreen(
                             cards = uiState.stockCards,
@@ -894,6 +1304,31 @@ fun M245App(
         )
     }
 
+    uiState.pendingShareBatch?.let { shareBatch ->
+        ShareReceiverSheet(
+            batch = shareBatch,
+            onChangeTarget = viewModel::updateStagedShareTarget,
+            onRemoveItem = viewModel::removeStagedShareItem,
+            onConfirmDataImport = viewModel::confirmStagedShareDataImport,
+            onRouteToDailyActivity = viewModel::routeStagedShareToDailyActivity,
+            onRouteToCompetitorSurvey = viewModel::routeStagedShareToCompetitorSurvey,
+            onRouteToOutletNote = viewModel::routeStagedShareToOutletNote,
+            onDismiss = viewModel::dismissPendingShareBatch
+        )
+    }
+
+    uiState.sharedOutletNoteDraft?.let { noteDraft ->
+        SharedOutletNotePickerDialog(
+            initialNote = noteDraft.noteText,
+            outlets = uiState.computed.outletRowsSemua,
+            onDismiss = viewModel::dismissSharedOutletNoteDraft,
+            onSave = { row, status, isPriority, note, alsoLogDaily ->
+                viewModel.saveQuickOutletAction(row, status, isPriority, note, alsoLogDaily)
+                viewModel.dismissSharedOutletNoteDraft()
+            }
+        )
+    }
+
     if (uiState.showShareReport) {
         ShareReportSheet(
             uiState = uiState,
@@ -973,6 +1408,7 @@ fun M245App(
         DailyActivityFormSheet(
             editingActivity = uiState.editingDailyActivity,
             prefillCategoryCode = uiState.dailyActivityPrefillCategory,
+            prefill = uiState.dailyActivityPrefill,
             customCategories = uiState.dailyActivityCategories,
             salesmanOptions = salesmanOptions,
             outletOptions = uiState.computed.outletRowsSemua,
@@ -1179,6 +1615,695 @@ fun M245App(
             onDismiss = viewModel::closeEntityDetail
         )
     }
+
+    if (uiState.showBulkOutletStatusDialog && selectedOutletRows.isNotEmpty()) {
+        BulkOutletStatusDialog(
+            selectedCount = selectedOutletRows.size,
+            onDismiss = { viewModel.setShowBulkOutletStatusDialog(false) },
+            onApply = { status, isPriority, note ->
+                viewModel.applyBulkOutletFollowUp(
+                    rows = selectedOutletRows,
+                    status = status,
+                    isPriority = isPriority,
+                    note = note
+                )
+            }
+        )
+    }
+
+    if (uiState.showBulkInsightStatusDialog && selectedInsightRows.isNotEmpty()) {
+        BulkInsightStatusDialog(
+            selectedCount = selectedInsightRows.size,
+            onDismiss = { viewModel.setShowBulkInsightStatusDialog(false) },
+            onApply = { status, note ->
+                viewModel.bulkUpdateInsightStatus(
+                    items = selectedInsightRows,
+                    status = status,
+                    note = note
+                )
+            }
+        )
+    }
+    }
+}
+
+@Composable
+private fun OutletSelectionTopBar(
+    selectedCount: Int,
+    visibleCount: Int,
+    allVisibleSelected: Boolean,
+    isSharingMissionImages: Boolean,
+    onClearSelection: () -> Unit,
+    onShareWhatsApp: () -> Unit,
+    onShareMissionImages: () -> Unit,
+    onExportCsv: () -> Unit,
+    onOpenBulkStatus: () -> Unit,
+    onToggleSelectAll: () -> Unit,
+    onOpenSelectedSummaryPage: () -> Unit
+) {
+    var menuExpanded by remember { mutableStateOf(false) }
+
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("outlet_selection_topbar")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(start = 6.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            IconButton(
+                onClick = onClearSelection,
+                modifier = Modifier.testTag("outlet_selection_close_btn")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = "Batalkan multi-select outlet",
+                    tint = MaterialTheme.colorScheme.onSurface
+                )
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "$selectedCount outlet dipilih",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "Ketuk titik 3 di kanan atas untuk aksi & ringkasan",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Box {
+                IconButton(
+                    onClick = { menuExpanded = true },
+                    modifier = Modifier.testTag("outlet_selection_more_menu_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.MoreVert,
+                        contentDescription = "Menu aksi outlet terpilih",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
+
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                    modifier = Modifier.testTag("outlet_selection_overflow_menu")
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Share WA (Teks Follow-Up)") },
+                        leadingIcon = {
+                            Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onShareWhatsApp()
+                        },
+                        modifier = Modifier.testTag("outlet_menu_share_wa")
+                    )
+                    DropdownMenuItem(
+                        text = {
+                            Text(if (isSharingMissionImages) "Merender Gambar Misi…" else "Share Gambar Misi (PNG)")
+                        },
+                        enabled = !isSharingMissionImages,
+                        leadingIcon = {
+                            Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(18.dp))
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onShareMissionImages()
+                        },
+                        modifier = Modifier.testTag("outlet_menu_share_png")
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Export CSV Terpilih") },
+                        leadingIcon = {
+                            Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onExportCsv()
+                        },
+                        modifier = Modifier.testTag("outlet_menu_export_csv")
+                    )
+                    HorizontalDivider()
+                    DropdownMenuItem(
+                        text = { Text("Tandai Prioritas / Status Massal") },
+                        leadingIcon = {
+                            Icon(Icons.Default.EditNote, contentDescription = null, modifier = Modifier.size(18.dp))
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onOpenBulkStatus()
+                        },
+                        modifier = Modifier.testTag("outlet_menu_bulk_status")
+                    )
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                if (allVisibleSelected) {
+                                    "Batalkan Semua Pilihan"
+                                } else {
+                                    "Pilih Semua ($visibleCount outlet)"
+                                }
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = if (allVisibleSelected) Icons.Default.Deselect else Icons.Default.SelectAll,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onToggleSelectAll()
+                        },
+                        modifier = Modifier.testTag("outlet_menu_select_all_toggle")
+                    )
+                    HorizontalDivider()
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = "Halaman Ringkasan Outlet Terpilih",
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.ListAlt,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onOpenSelectedSummaryPage()
+                        },
+                        modifier = Modifier.testTag("outlet_menu_open_summary_page")
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SalesmanSelectionTopBar(
+    selectedCount: Int,
+    visibleCount: Int,
+    allVisibleSelected: Boolean,
+    onClearSelection: () -> Unit,
+    onShareWhatsApp: () -> Unit,
+    onOpenComparisonPage: () -> Unit,
+    onExportCsv: () -> Unit,
+    onToggleSelectAll: () -> Unit
+) {
+    var menuExpanded by remember { mutableStateOf(false) }
+
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("salesman_selection_topbar")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(start = 6.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            IconButton(
+                onClick = onClearSelection,
+                modifier = Modifier.testTag("salesman_selection_close_btn")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = "Batalkan multi-select salesman",
+                    tint = MaterialTheme.colorScheme.onSurface
+                )
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "$selectedCount salesman dipilih",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "Ketuk titik 3 di kanan atas untuk share & bandingkan",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Box {
+                IconButton(
+                    onClick = { menuExpanded = true },
+                    modifier = Modifier.testTag("salesman_selection_more_menu_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.MoreVert,
+                        contentDescription = "Menu aksi salesman terpilih",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
+
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                    modifier = Modifier.testTag("salesman_selection_overflow_menu")
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Share WA Rekap & Coaching") },
+                        leadingIcon = {
+                            Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onShareWhatsApp()
+                        },
+                        modifier = Modifier.testTag("salesman_menu_share_wa")
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Export CSV Salesman Terpilih") },
+                        leadingIcon = {
+                            Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onExportCsv()
+                        },
+                        modifier = Modifier.testTag("salesman_menu_export_csv")
+                    )
+                    HorizontalDivider()
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                if (allVisibleSelected) {
+                                    "Batalkan Semua Pilihan"
+                                } else {
+                                    "Pilih Semua ($visibleCount salesman)"
+                                }
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = if (allVisibleSelected) Icons.Default.Deselect else Icons.Default.SelectAll,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onToggleSelectAll()
+                        },
+                        modifier = Modifier.testTag("salesman_menu_select_all_toggle")
+                    )
+                    HorizontalDivider()
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = "Halaman Perbandingan Terpilih",
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.ListAlt,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onOpenComparisonPage()
+                        },
+                        modifier = Modifier.testTag("salesman_menu_open_compare_page")
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProductSelectionTopBar(
+    selectedCount: Int,
+    visibleCount: Int,
+    allVisibleSelected: Boolean,
+    onClearSelection: () -> Unit,
+    onShareWhatsApp: () -> Unit,
+    onOpenSummaryPage: () -> Unit,
+    onExportCsv: () -> Unit,
+    onToggleSelectAll: () -> Unit
+) {
+    var menuExpanded by remember { mutableStateOf(false) }
+
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shadowElevation = 1.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("product_selection_topbar")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = 8.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            IconButton(
+                onClick = onClearSelection,
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("product_selection_close_btn")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = "Batalkan pilihan SKU",
+                    tint = MaterialTheme.colorScheme.onSurface
+                )
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "$selectedCount SKU dipilih",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "Ketuk titik 3 untuk paket dorongan & ringkasan",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Box {
+                IconButton(
+                    onClick = { menuExpanded = true },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("product_selection_more_btn")
+                ) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.size(40.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.MoreVert,
+                                contentDescription = "Menu aksi SKU terpilih",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
+                    }
+                }
+
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                    modifier = Modifier.testTag("product_selection_overflow_menu")
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Share WA Paket Dorongan SKU") },
+                        leadingIcon = {
+                            Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onShareWhatsApp()
+                        },
+                        modifier = Modifier.testTag("product_menu_share_wa")
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Export CSV SKU Terpilih") },
+                        leadingIcon = {
+                            Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onExportCsv()
+                        },
+                        modifier = Modifier.testTag("product_menu_export_csv")
+                    )
+                    HorizontalDivider()
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                if (allVisibleSelected) {
+                                    "Batalkan Semua Pilihan"
+                                } else {
+                                    "Pilih Semua ($visibleCount SKU)"
+                                }
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = if (allVisibleSelected) Icons.Default.Deselect else Icons.Default.SelectAll,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onToggleSelectAll()
+                        },
+                        modifier = Modifier.testTag("product_menu_select_all_toggle")
+                    )
+                    HorizontalDivider()
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = "Halaman Ringkasan SKU Terpilih",
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.ListAlt,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onOpenSummaryPage()
+                        },
+                        modifier = Modifier.testTag("product_menu_open_summary_page")
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun InsightSelectionTopBar(
+    selectedCount: Int,
+    visibleCount: Int,
+    allVisibleSelected: Boolean,
+    onClearSelection: () -> Unit,
+    onShareWhatsApp: () -> Unit,
+    onOpenBulkStatus: () -> Unit,
+    onExportCsv: () -> Unit,
+    onToggleSelectAll: () -> Unit,
+    onOpenSummaryPage: () -> Unit
+) {
+    var menuExpanded by remember { mutableStateOf(false) }
+
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shadowElevation = 1.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("insight_selection_topbar")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = 8.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            IconButton(
+                onClick = onClearSelection,
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("insight_selection_close_btn")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = "Batalkan pilihan insight",
+                    tint = MaterialTheme.colorScheme.onSurface
+                )
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "$selectedCount insight dipilih",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "Ketuk titik 3 untuk briefing WA & status massal",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Box {
+                IconButton(
+                    onClick = { menuExpanded = true },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("insight_selection_more_btn")
+                ) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.size(40.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.MoreVert,
+                                contentDescription = "Menu aksi insight terpilih",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
+                    }
+                }
+
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                    modifier = Modifier.testTag("insight_selection_overflow_menu")
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Share WA Briefing Terpilih") },
+                        leadingIcon = {
+                            Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onShareWhatsApp()
+                        },
+                        modifier = Modifier.testTag("insight_menu_share_wa")
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Ubah Status Massal") },
+                        leadingIcon = {
+                            Icon(Icons.Default.TaskAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onOpenBulkStatus()
+                        },
+                        modifier = Modifier.testTag("insight_menu_bulk_status")
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Export CSV Insight Terpilih") },
+                        leadingIcon = {
+                            Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onExportCsv()
+                        },
+                        modifier = Modifier.testTag("insight_menu_export_csv")
+                    )
+                    HorizontalDivider()
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                if (allVisibleSelected) {
+                                    "Batalkan Semua Pilihan"
+                                } else {
+                                    "Pilih Semua ($visibleCount insight)"
+                                }
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = if (allVisibleSelected) Icons.Default.Deselect else Icons.Default.SelectAll,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onToggleSelectAll()
+                        },
+                        modifier = Modifier.testTag("insight_menu_select_all_toggle")
+                    )
+                    HorizontalDivider()
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = "Halaman Ringkasan Insight Terpilih",
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.ListAlt,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onOpenSummaryPage()
+                        },
+                        modifier = Modifier.testTag("insight_menu_open_summary_page")
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -1298,7 +2423,16 @@ private fun M245TopBar(
                 )
             }
 
-            if (hasMonths && uiState.activeTab != AppTab.PENGATURAN && uiState.activeTab != AppTab.DATA && uiState.activeTab != AppTab.SURVEY && uiState.activeTab != AppTab.STOCK_CARD) {
+            // TopBar period picker only shown on screens that do NOT already render QuickMonthPillStrip
+            val hasQuickPeriodStrip = uiState.activeTab in setOf(
+                AppTab.OVERVIEW,
+                AppTab.OUTLET,
+                AppTab.SALESMAN,
+                AppTab.PRODUK,
+                AppTab.INSIGHT,
+                AppTab.MORNING_BRIEFING
+            )
+            if (hasMonths && !hasQuickPeriodStrip && uiState.activeTab != AppTab.PENGATURAN && uiState.activeTab != AppTab.DATA && uiState.activeTab != AppTab.SURVEY && uiState.activeTab != AppTab.STOCK_CARD) {
                 Box(
                     modifier = Modifier
                         .heightIn(min = 48.dp)

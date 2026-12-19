@@ -47,7 +47,7 @@ object M245ProductParser {
         return mapRowsToProducts(fileName, rows)
     }
 
-    private fun parseXlsxRows(bytes: ByteArray): List<List<String>> {
+    fun parseXlsxRows(bytes: ByteArray): List<List<String>> {
         var sharedStringsBytes: ByteArray? = null
         var firstSheetBytes: ByteArray? = null
         var fallbackSheetBytes: ByteArray? = null

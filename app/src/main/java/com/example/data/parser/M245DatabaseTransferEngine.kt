@@ -59,16 +59,63 @@ object M245DatabaseTransferEngine {
     }
 
     fun inspectFile(tempFile: File, displayName: String, sizeBytes: Long): DbImportInspection {
-        val head = ByteArray(64)
+        val head = ByteArray(1024)
         val readCount = tempFile.inputStream().use { it.read(head) }.coerceAtLeast(0)
         val slice = head.copyOf(readCount)
+        val lowerName = displayName.lowercase(Locale.ROOT)
+        val headText = slice.toString(Charsets.UTF_8)
 
         return when {
             isSqliteHeader(slice) -> inspectSqliteFile(tempFile, displayName, sizeBytes)
+            lowerName.endsWith(".sql") || com.example.domain.ShareReceiverEngine.isSqlDumpContent(headText) -> {
+                val sandboxDb = File(
+                    tempFile.parentFile ?: tempFile.absoluteFile.parentFile,
+                    "sql_sandbox_${System.currentTimeMillis()}.db"
+                )
+                materializeSqlDumpToSandboxSqlite(tempFile, sandboxDb)
+                // Clean up original .sql temp file now that sandbox SQLite holds the materialized tables
+                runCatching { tempFile.delete() }
+                inspectSqliteFile(sandboxDb, displayName, sizeBytes)
+            }
             isJsonSnapshotPrefix(slice) -> inspectJsonBackupFile(tempFile, displayName, sizeBytes)
             else -> throw IllegalArgumentException(
-                "File '$displayName' bukan database SQLite (.db/.sqlite) maupun Backup JSON M245 yang valid."
+                "File '$displayName' bukan database SQLite (.db/.sqlite), Dump SQL (.sql), maupun Backup JSON M245 yang valid."
             )
+        }
+    }
+
+    private fun materializeSqlDumpToSandboxSqlite(sqlFile: File, targetDbFile: File) {
+        if (targetDbFile.exists()) targetDbFile.delete()
+        val sqlText = sqlFile.readText(Charsets.UTF_8).removePrefix("\uFEFF")
+        val statements = com.example.domain.ShareReceiverEngine.splitSqlStatements(sqlText)
+        val allowed = statements.filter { com.example.domain.ShareReceiverEngine.isAllowedRestoreSqlStatement(it) }
+        if (allowed.isEmpty()) {
+            throw IllegalArgumentException("File SQL tidak berisi perintah CREATE TABLE atau INSERT INTO yang valid.")
+        }
+        val db = SQLiteDatabase.openOrCreateDatabase(targetDbFile, null)
+        var executedCount = 0
+        try {
+            db.beginTransaction()
+            try {
+                for (stmt in allowed) {
+                    runCatching {
+                        db.execSQL(stmt)
+                        executedCount++
+                    }
+                }
+                if (executedCount == 0) {
+                    throw IllegalArgumentException("Gagal mengeksekusi perintah SQL pada file dump.")
+                }
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+        } catch (e: Exception) {
+            runCatching { db.close() }
+            runCatching { targetDbFile.delete() }
+            throw e
+        } finally {
+            if (db.isOpen) runCatching { db.close() }
         }
     }
 
@@ -927,7 +974,12 @@ object M245DatabaseTransferEngine {
                     files.addAll(nativeFiles)
                 }
                 if (files.none { !it.fileType.equals("DMP", ignoreCase = true) } && readTx.isNotEmpty()) {
-                    val months = readTx.map { it.periode }.filter { it.isNotBlank() }.distinct().sorted()
+                    val months = readTx.asSequence()
+                        .map { M245Formatters.normalizeFiscalPeriod(it.periode) }
+                        .filter { it.isNotEmpty() }
+                        .distinct()
+                        .sorted()
+                        .toList()
                     files.add(
                         UploadedFileEntity(
                             fileName = inspection.displayName,
@@ -1761,7 +1813,7 @@ object M245DatabaseTransferEngine {
                         fileName = str(c, idx, "filename").ifBlank { fallbackFileName },
                         day = day,
                         periode = periode,
-                        week = str(c, idx, "week", "minggu"),
+                        week = M245ValueParser.normalizeWeekColumn(str(c, idx, "week", "minggu")),
                         invoice = str(c, idx, "invoice", "faktur", "nofaktur", "nomorfaktur").ifBlank { "-" },
                         tt = tt,
                         salesman = str(c, idx, "salesman", "namasalesman", "sales").ifBlank { "—" },

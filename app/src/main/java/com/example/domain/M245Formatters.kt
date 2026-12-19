@@ -134,33 +134,58 @@ object M245Formatters {
         }
     }
 
-    private val yearFirstPeriodRegex = Regex("^(?:19|20)\\d{2}[-/\\s]?[Pp]?(\\d{1,2})$")
-    private val yearLastPeriodRegex = Regex("^[Pp]?(\\d{1,2})[-/\\s](?:19|20)\\d{2}$")
-    private val purePeriodRegex = Regex("^[Pp]?0*(\\d{1,2})(?:\\s*\\(.*\\))?$")
+    private val yearFirstPeriodRegex = Regex("^(?:19|20)\\d{2}[-/\\s]?[Pp]?0*(\\d{1,2})(?:[.,]0+)?$")
+    private val yearLastPeriodRegex = Regex("^[Pp]?0*(\\d{1,2})[-/\\s](?:19|20)\\d{2}$")
+    private val purePeriodRegex = Regex(
+        "^(?:(?:periode|period|prd|per|bln|bulan|p)\\s*[-:.]?\\s*)?0*(\\d{1,2})(?:[.,]0+)?(?:\\s*\\(.*\\))?$",
+        RegexOption.IGNORE_CASE
+    )
+    private val shortIndoMonths = arrayOf(
+        "Jan", "Feb", "Mar", "Apr", "Mei", "Jun",
+        "Jul", "Agu", "Sep", "Okt", "Nov", "Des"
+    )
+    private val monthNameToPeriod: Map<String, Int> = mapOf(
+        "jan" to 1, "januari" to 1, "january" to 1,
+        "feb" to 2, "februari" to 2, "february" to 2,
+        "mar" to 3, "maret" to 3, "march" to 3,
+        "apr" to 4, "april" to 4,
+        "mei" to 5, "may" to 5,
+        "jun" to 6, "juni" to 6, "june" to 6,
+        "jul" to 7, "juli" to 7, "july" to 7,
+        "agu" to 8, "ags" to 8, "agustus" to 8, "aug" to 8, "august" to 8,
+        "sep" to 9, "sept" to 9, "september" to 9,
+        "okt" to 10, "oktober" to 10, "oct" to 10, "october" to 10,
+        "nov" to 11, "november" to 11,
+        "des" to 12, "desember" to 12, "dec" to 12, "december" to 12
+    )
+    private val yearExtractRegex = Regex("""\b(19\d{2}|20\d{2}|21\d{2})\b""")
 
     /**
-     * Extracts fiscal period number (1..13) purely from the Periode column text
-     * (e.g. "P01", "P1", "01", "1", "2026-1", "2026-01", "2026-P01", "01-2026").
-     * Never derives a period from calendar ISO dates.
+     * Extracts fiscal period number strictly in 1..12 purely from the Periode column text
+     * (e.g. "1", "1.0", "01", "P1", "P01", "Periode 1", "Jan", "2026-01").
+     * Value 0, blank, or values outside 1..12 are ignored (returns null).
+     * Never derives a period from calendar/ISO dates.
      */
     fun extractFiscalPeriodNumber(rawPeriode: String?): Int? {
         val trimmed = rawPeriode?.trim().orEmpty()
         if (trimmed.isEmpty() || trimmed == "—" || trimmed == "-") return null
 
+        monthNameToPeriod[trimmed.lowercase(Locale.ROOT)]?.let { return it }
+
         yearFirstPeriodRegex.matchEntire(trimmed)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { n ->
-            if (n in 1..13) return n
+            return if (n in 1..12) n else null
         }
         yearLastPeriodRegex.matchEntire(trimmed)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { n ->
-            if (n in 1..13) return n
+            return if (n in 1..12) n else null
         }
         purePeriodRegex.matchEntire(trimmed)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { n ->
-            if (n in 1..13) return n
+            return if (n in 1..12) n else null
         }
         // Handle compact YYYYMM like "202601"
         if (trimmed.length == 6 && trimmed.all { it.isDigit() }) {
             val year = trimmed.substring(0, 4).toIntOrNull()
             val num = trimmed.substring(4, 6).toIntOrNull()
-            if (year != null && year in 1900..2199 && num != null && num in 1..13) {
+            if (year != null && year in 1900..2199 && num != null && num in 1..12) {
                 return num
             }
         }
@@ -168,30 +193,48 @@ object M245Formatters {
     }
 
     /**
-     * Normalizes raw values from the LBP Periode column into a single 4-4-5 fiscal code
-     * ("P01".."P12"/"P13"). Never falls back to ISO calendar date.
+     * Normalizes raw values from the LBP Periode column into canonical internal codes "P01".."P12".
+     * Returns empty string "" for period 0, blank, or non-1..12 values (ignored as non-period data).
+     * Never falls back to calendar/ISO dates.
      */
     fun normalizeFiscalPeriod(rawPeriode: String?): String {
-        val trimmed = rawPeriode?.trim().orEmpty()
-        if (trimmed.isEmpty() || trimmed == "—" || trimmed == "-") return ""
-        val num = extractFiscalPeriodNumber(trimmed)
-        if (num != null) {
-            return String.format(Locale.US, "P%02d", num)
-        }
-        return trimmed.uppercase(Locale.ROOT)
+        val num = extractFiscalPeriodNumber(rawPeriode) ?: return ""
+        return String.format(Locale.US, "P%02d", num)
     }
 
-    private val shortIndoMonths = arrayOf(
-        "Jan", "Feb", "Mar", "Apr", "Mei", "Jun",
-        "Jul", "Agu", "Sep", "Okt", "Nov", "Des"
-    )
-    private val yearExtractRegex = Regex("""\b(19\d{2}|20\d{2}|21\d{2})\b""")
+    /** Human-readable month name ("Jan".."Des") for period numbers 1..12. */
+    fun formatPeriodNumberLabel(periodNum: Int?): String {
+        if (periodNum == null || periodNum !in 1..12) return "—"
+        return shortIndoMonths[periodNum - 1]
+    }
 
+    /**
+     * Formats a period code ("P01".."P12", "1".."12") as human-readable "Jan".."Des".
+     */
     fun formatMonthLabel(rawMonth: String): String {
         val trimmed = rawMonth.trim()
         if (trimmed.isEmpty()) return "—"
-        val normalized = normalizeFiscalPeriod(trimmed)
-        return normalized.ifEmpty { trimmed }
+        val num = extractFiscalPeriodNumber(trimmed) ?: return trimmed
+        return shortIndoMonths[num - 1]
+    }
+
+    /**
+     * Formats a set/collection of active period codes into a compact human-readable label:
+     * e.g. ["P10"] -> "Okt", ["P01","P02","P03"] -> "Jan–Mar", ["P01","P03","P05"] -> "Jan, Mar, Mei".
+     */
+    fun formatActivePeriodsSummary(periods: Collection<String>): String {
+        val nums = periods.mapNotNull { extractFiscalPeriodNumber(it) }.distinct().sorted()
+        if (nums.isEmpty()) return "—"
+        if (nums.size == 1) return shortIndoMonths[nums.first() - 1]
+        val isContiguous = nums.zipWithNext().all { (a, b) -> b == a + 1 }
+        if (isContiguous) {
+            return "${shortIndoMonths[nums.first() - 1]}–${shortIndoMonths[nums.last() - 1]}"
+        }
+        return if (nums.size <= 3) {
+            nums.joinToString(", ") { shortIndoMonths[it - 1] }
+        } else {
+            "${nums.size} Periode (${shortIndoMonths[nums.first() - 1]}–${shortIndoMonths[nums.last() - 1]})"
+        }
     }
 
     fun hasMultipleYears(months: List<String>): Boolean {
@@ -210,18 +253,17 @@ object M245Formatters {
     }
 
     /**
-     * Converts fiscal/month identifiers ("P01".."P12", "2025-01", "12") into compact
-     * Indonesian pill labels ("Jan", "Feb", ..., "Des"), optionally appending "'25"
-     * when the dataset spans multiple calendar years.
+     * Converts fiscal period identifiers ("P01".."P12", "1".."12") into human-readable
+     * Indonesian pill labels ("Jan", "Feb", ..., "Des").
      */
     fun formatShortMonthPillLabel(rawMonth: String, includeYear: Boolean = false): String {
         val trimmed = rawMonth.trim()
         if (trimmed.isEmpty()) return "—"
         val num = extractFiscalPeriodNumber(trimmed)
-        val base = when {
-            num != null && num in 1..12 -> shortIndoMonths[num - 1]
-            num == 13 -> "P13"
-            else -> formatMonthLabel(trimmed)
+        val base = if (num != null && num in 1..12) {
+            shortIndoMonths[num - 1]
+        } else {
+            formatMonthLabel(trimmed)
         }
         if (!includeYear) return base
         val year = extractYearFromMonth(trimmed) ?: return base
