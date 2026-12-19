@@ -66,6 +66,12 @@ object M245DatabaseTransferEngine {
         val headText = slice.toString(Charsets.UTF_8)
 
         return when {
+            M245LargeDataEngine.isZipHeader(slice) && !lowerName.endsWith(".xlsx") -> {
+                val extractDir = tempFile.parentFile ?: tempFile.absoluteFile.parentFile
+                val (extracted, _) = M245LargeDataEngine.extractBackupFromZip(tempFile, extractDir)
+                runCatching { tempFile.delete() }
+                inspectFile(extracted, displayName, sizeBytes)
+            }
             isSqliteHeader(slice) -> inspectSqliteFile(tempFile, displayName, sizeBytes)
             lowerName.endsWith(".sql") || com.example.domain.ShareReceiverEngine.isSqlDumpContent(headText) -> {
                 val sandboxDb = File(
@@ -79,7 +85,7 @@ object M245DatabaseTransferEngine {
             }
             isJsonSnapshotPrefix(slice) -> inspectJsonBackupFile(tempFile, displayName, sizeBytes)
             else -> throw IllegalArgumentException(
-                "File '$displayName' bukan database SQLite (.db/.sqlite), Dump SQL (.sql), maupun Backup JSON M245 yang valid."
+                "File '$displayName' bukan database SQLite (.db/.sqlite), Backup ZIP (.zip), Dump SQL (.sql), maupun Backup JSON M245 yang valid."
             )
         }
     }
@@ -182,45 +188,57 @@ object M245DatabaseTransferEngine {
                     )
                 }
 
-                transactions.forEach { t ->
-                    db.insert(
-                        "transactions",
-                        null,
-                        ContentValues().apply {
-                            put("fileName", t.fileName)
-                            put("day", t.day)
-                            put("periode", t.periode)
-                            put("week", t.week)
-                            put("invoice", t.invoice)
-                            put("tt", t.tt)
-                            put("salesman", t.salesman)
-                            put("salesTeam", t.salesTeam)
-                            put("rayon", t.rayon)
-                            put("outletNo", t.outletNo)
-                            put("outlet", t.outlet)
-                            put("outletKey", t.outletKey)
-                            put("tipe", t.tipe)
-                            put("pcode", t.pcode)
-                            put("product", t.product)
-                            put("kemasan", t.kemasan)
-                            put("cartonFactor", t.cartonFactor)
-                            put("subbrand", t.subbrand)
-                            put("divisi", t.divisi)
-                            put("qty", t.qty)
-                            put("netQty", t.netQty)
-                            put("qtyCarton", t.qtyCarton)
-                            put("netCarton", t.netCarton)
-                            put("amount", t.amount)
-                            put("disc", t.disc)
-                            put("disc1kh", t.disc1kh)
-                            put("pro", t.pro)
-                            put("total", t.total)
-                            put("channel", t.channel)
-                            put("kabupaten", t.kabupaten)
-                            put("kecamatan", t.kecamatan)
-                            put("kelurahan", t.kelurahan)
-                        }
+                if (transactions.isNotEmpty()) {
+                    val txStmt = db.compileStatement(
+                        """
+                        INSERT INTO transactions (
+                            fileName, day, periode, week, invoice, tt, salesman, salesTeam,
+                            rayon, outletNo, outlet, outletKey, tipe, pcode, product, kemasan,
+                            cartonFactor, subbrand, divisi, qty, netQty, qtyCarton, netCarton,
+                            amount, disc, disc1kh, pro, total, channel, kabupaten, kecamatan, kelurahan
+                        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                        """.trimIndent()
                     )
+                    try {
+                        for (t in transactions) {
+                            txStmt.clearBindings()
+                            txStmt.bindString(1, t.fileName)
+                            txStmt.bindString(2, t.day)
+                            txStmt.bindString(3, t.periode)
+                            txStmt.bindString(4, t.week)
+                            txStmt.bindString(5, t.invoice)
+                            txStmt.bindString(6, t.tt)
+                            txStmt.bindString(7, t.salesman)
+                            txStmt.bindString(8, t.salesTeam)
+                            txStmt.bindString(9, t.rayon)
+                            txStmt.bindString(10, t.outletNo)
+                            txStmt.bindString(11, t.outlet)
+                            txStmt.bindString(12, t.outletKey)
+                            txStmt.bindString(13, t.tipe)
+                            txStmt.bindString(14, t.pcode)
+                            txStmt.bindString(15, t.product)
+                            txStmt.bindString(16, t.kemasan)
+                            txStmt.bindDouble(17, t.cartonFactor)
+                            txStmt.bindString(18, t.subbrand)
+                            txStmt.bindString(19, t.divisi)
+                            txStmt.bindDouble(20, t.qty)
+                            txStmt.bindDouble(21, t.netQty)
+                            txStmt.bindDouble(22, t.qtyCarton)
+                            txStmt.bindDouble(23, t.netCarton)
+                            txStmt.bindDouble(24, t.amount)
+                            txStmt.bindDouble(25, t.disc)
+                            txStmt.bindDouble(26, t.disc1kh)
+                            txStmt.bindDouble(27, t.pro)
+                            txStmt.bindDouble(28, t.total)
+                            txStmt.bindString(29, t.channel)
+                            txStmt.bindString(30, t.kabupaten)
+                            txStmt.bindString(31, t.kecamatan)
+                            txStmt.bindString(32, t.kelurahan)
+                            txStmt.executeInsert()
+                        }
+                    } finally {
+                        txStmt.close()
+                    }
                 }
 
                 outlets.forEach { o ->

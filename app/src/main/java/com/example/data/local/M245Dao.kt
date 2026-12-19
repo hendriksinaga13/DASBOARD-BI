@@ -7,6 +7,19 @@ import androidx.room.Query
 import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
 
+data class PeriodRowStat(
+    val periode: String,
+    val rowCount: Int,
+    val netOmset: Double
+)
+
+data class PeriodRollupStat(
+    val periode: String,
+    val rollupRowCount: Int,
+    val netOmset: Double,
+    val isArchived: Int
+)
+
 @Dao
 interface M245Dao {
 
@@ -141,11 +154,31 @@ interface M245Dao {
     @Query("SELECT * FROM transactions ORDER BY id ASC LIMIT :limit OFFSET :offset")
     suspend fun getTransactionsPaged(limit: Int, offset: Int): List<TransactionEntity>
 
+    @Query("SELECT * FROM transactions WHERE id > :lastId ORDER BY id ASC LIMIT :limit")
+    suspend fun getTransactionsAfterId(lastId: Long, limit: Int): List<TransactionEntity>
+
+    @Query("SELECT * FROM transactions WHERE periode = :periode AND id > :lastId ORDER BY id ASC LIMIT :limit")
+    suspend fun getTransactionsByPeriodAfterId(
+        periode: String,
+        lastId: Long,
+        limit: Int
+    ): List<TransactionEntity>
+
+    @Query("SELECT * FROM transactions WHERE periode IN (:periods) AND id > :lastId ORDER BY id ASC LIMIT :limit")
+    suspend fun getTransactionsByPeriodsAfterId(
+        periods: List<String>,
+        lastId: Long,
+        limit: Int
+    ): List<TransactionEntity>
+
     @Query("SELECT * FROM outlet_master")
     suspend fun getAllMasterOutletsOnce(): List<OutletMasterEntity>
 
     @Query("SELECT * FROM outlet_master ORDER BY outletKey ASC LIMIT :limit OFFSET :offset")
     suspend fun getMasterOutletsPaged(limit: Int, offset: Int): List<OutletMasterEntity>
+
+    @Query("SELECT * FROM outlet_master WHERE outletKey > :lastKey ORDER BY outletKey ASC LIMIT :limit")
+    suspend fun getMasterOutletsAfterKey(lastKey: String, limit: Int): List<OutletMasterEntity>
 
     @Query("SELECT * FROM app_settings")
     suspend fun getAllSettingsOnce(): List<AppSettingEntity>
@@ -543,6 +576,18 @@ interface M245Dao {
 
     @Query("DELETE FROM transactions WHERE periode IN (:periods)")
     suspend fun deleteTransactionsByPeriods(periods: List<String>)
+
+    @Query("DELETE FROM summary_monthly_outlet WHERE periode IN (:periods)")
+    suspend fun deleteMonthlyRollupsByPeriods(periods: List<String>)
+
+    @Query("DELETE FROM summary_weekly_outlet WHERE periode IN (:periods)")
+    suspend fun deleteWeeklyRollupsByPeriods(periods: List<String>)
+
+    @Query("SELECT periode, COUNT(*) AS rowCount, COALESCE(SUM(total), 0.0) AS netOmset FROM transactions WHERE periode != '' GROUP BY periode")
+    suspend fun getPeriodRowStatsOnce(): List<PeriodRowStat>
+
+    @Query("SELECT periode, COUNT(*) AS rollupRowCount, COALESCE(SUM(netOmset), 0.0) AS netOmset, MAX(isArchived) AS isArchived FROM summary_monthly_outlet WHERE periode != '' GROUP BY periode")
+    suspend fun getPeriodRollupStatsOnce(): List<PeriodRollupStat>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertSkuRecencyRollups(rows: List<SkuRecencySummaryEntity>)

@@ -6,6 +6,7 @@ import java.io.BufferedReader
 import java.io.InputStream
 import java.io.InputStreamReader
 import java.util.Locale
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.abs
 import org.json.JSONObject
 
@@ -21,7 +22,8 @@ data class StreamingParseSummary(
     val rowCount: Int,
     val months: List<String>,
     val errors: List<ParseError>,
-    val totalErrorCount: Int
+    val totalErrorCount: Int,
+    val duplicateCount: Int = 0
 )
 
 sealed interface ParsedFilePayload {
@@ -513,11 +515,14 @@ object M245Parser {
     suspend fun streamParseCsvFile(
         fileName: String,
         openStream: () -> InputStream?,
-        batchSize: Int = 1_500,
+        batchSize: Int = 2_500,
+        existingDedupKeys: MutableSet<String>? = null,
+        isCancelled: () -> Boolean = { false },
         onPrepareFileType: suspend (fileType: String) -> Unit,
         onLbpBatch: suspend (List<TransactionEntity>) -> Unit,
         onDmpBatch: suspend (List<OutletMasterEntity>) -> Unit,
-        onProgress: (rowsImported: Int) -> Unit = {}
+        onProgress: (rowsImported: Int) -> Unit = {},
+        onProgressStats: (rowsImported: Int, duplicatesSkipped: Int) -> Unit = { r, _ -> onProgress(r) }
     ): StreamingParseSummary {
         // Pass 1: Read only first 25 non-blank lines to detect file type & header (< 10 KB RAM)
         val previewLines = ArrayList<String>(25)
@@ -552,6 +557,7 @@ object M245Parser {
 
         val errors = ArrayList<ParseError>(64)
         var totalErrorCount = 0
+        var duplicateCount = 0
         val months = LinkedHashSet<String>()
         var totalValidRows = 0
         val internedFileName = intern(fileName)
@@ -587,6 +593,9 @@ object M245Parser {
                     var nonBlankSeen = 0
                     var first = true
                     while (true) {
+                        if (nonBlankSeen % 512 == 0 && isCancelled()) {
+                            throw CancellationException("Impor dibatalkan oleh pengguna.")
+                        }
                         val rawLine = reader.readLine() ?: break
                         val clean = if (first) rawLine.removePrefix("\uFEFF") else rawLine
                         first = false
@@ -678,6 +687,9 @@ object M245Parser {
                 var nonBlankSeen = 0
                 var first = true
                 while (true) {
+                    if (physicalLine % 512 == 0 && isCancelled()) {
+                        throw CancellationException("Impor dibatalkan oleh pengguna.")
+                    }
                     val rawLine = reader.readLine() ?: break
                     physicalLine++
                     val clean = if (first) rawLine.removePrefix("\uFEFF") else rawLine
@@ -698,7 +710,7 @@ object M245Parser {
                     val dayIso = parseIsoDate(cell("date"))
                     if (dayIso == null) {
                         totalErrorCount++
-                        if (errors.size < 200) {
+                        if (errors.size < 2_000) {
                             errors.add(ParseError(fileName, physicalLine, "Tanggal tidak valid", clean.take(120)))
                         }
                         continue
@@ -725,7 +737,7 @@ object M245Parser {
 
                     if (!amount.isFinite() && !total.isFinite()) {
                         totalErrorCount++
-                        if (errors.size < 200) {
+                        if (errors.size < 2_000) {
                             errors.add(ParseError(fileName, physicalLine, "Nilai amount/total tidak valid", clean.take(120)))
                         }
                         continue
@@ -745,68 +757,346 @@ object M245Parser {
                     )
                     val week = intern(M245ValueParser.normalizeWeekColumn(cell("week")))
 
-                    if (periode.isNotEmpty()) months.add(periode)
-
-                    batch.add(
-                        TransactionEntity(
-                            fileName = internedFileName,
-                            day = intern(dayIso),
-                            periode = periode,
-                            week = week,
-                            invoice = cell("invoice").ifBlank { "-" },
-                            tt = if (isRet) "R" else "F",
-                            salesman = intern(cell("salesman").ifBlank { "—" }),
-                            salesTeam = intern(cell("salesteam").ifBlank { "—" }),
-                            rayon = intern(cell("rayon").replace(whitespaceRegex, " ").trim().ifBlank { "—" }),
-                            outletNo = outletNo,
-                            outlet = outletName,
-                            outletKey = intern("$outletNo|$outletName"),
-                            tipe = intern(cell("tipe").ifBlank { "—" }),
-                            pcode = pcode,
-                            product = product,
-                            kemasan = kemasan,
-                            cartonFactor = if (cartonFactor.isFinite()) cartonFactor else 0.0,
-                            subbrand = intern(cell("subbrandname").ifBlank { "—" }),
-                            divisi = intern(cell("divisi").ifBlank { "—" }),
-                            qty = qty,
-                            netQty = if (isRet) -qty else qty,
-                            qtyCarton = qtyCarton,
-                            netCarton = if (isRet) -qtyCarton else qtyCarton,
-                            amount = if (amount.isFinite()) amount else 0.0,
-                            disc = disc,
-                            disc1kh = disc1,
-                            pro = pro,
-                            total = if (isRet) -(if (total.isFinite()) total else amount) else (if (total.isFinite()) total else amount),
-                            channel = intern(cell("channel").ifBlank { "—" }),
-                            kabupaten = intern(cell("kabupaten").ifBlank { "—" }),
-                            kecamatan = intern(cell("kecamatan").ifBlank { "—" }),
-                            kelurahan = intern(cell("kelurahan").ifBlank { "—" })
-                        )
+                    val entity = TransactionEntity(
+                        fileName = internedFileName,
+                        day = intern(dayIso),
+                        periode = periode,
+                        week = week,
+                        invoice = cell("invoice").ifBlank { "-" },
+                        tt = if (isRet) "R" else "F",
+                        salesman = intern(cell("salesman").ifBlank { "—" }),
+                        salesTeam = intern(cell("salesteam").ifBlank { "—" }),
+                        rayon = intern(cell("rayon").replace(whitespaceRegex, " ").trim().ifBlank { "—" }),
+                        outletNo = outletNo,
+                        outlet = outletName,
+                        outletKey = intern("$outletNo|$outletName"),
+                        tipe = intern(cell("tipe").ifBlank { "—" }),
+                        pcode = pcode,
+                        product = product,
+                        kemasan = kemasan,
+                        cartonFactor = if (cartonFactor.isFinite()) cartonFactor else 0.0,
+                        subbrand = intern(cell("subbrandname").ifBlank { "—" }),
+                        divisi = intern(cell("divisi").ifBlank { "—" }),
+                        qty = qty,
+                        netQty = if (isRet) -qty else qty,
+                        qtyCarton = qtyCarton,
+                        netCarton = if (isRet) -qtyCarton else qtyCarton,
+                        amount = if (amount.isFinite()) amount else 0.0,
+                        disc = disc,
+                        disc1kh = disc1,
+                        pro = pro,
+                        total = if (isRet) -(if (total.isFinite()) total else amount) else (if (total.isFinite()) total else amount),
+                        channel = intern(cell("channel").ifBlank { "—" }),
+                        kabupaten = intern(cell("kabupaten").ifBlank { "—" }),
+                        kecamatan = intern(cell("kecamatan").ifBlank { "—" }),
+                        kelurahan = intern(cell("kelurahan").ifBlank { "—" })
                     )
+
+                    if (existingDedupKeys != null) {
+                        val sig = M245LargeDataEngine.transactionDedupKey(entity)
+                        if (!existingDedupKeys.add(sig)) {
+                            duplicateCount++
+                            continue
+                        }
+                    }
+
+                    if (periode.isNotEmpty()) months.add(periode)
+                    batch.add(entity)
                     totalValidRows++
 
                     if (batch.size >= batchSize) {
+                        if (isCancelled()) throw CancellationException("Impor dibatalkan oleh pengguna.")
                         onLbpBatch(batch)
                         batch.clear()
-                        onProgress(totalValidRows)
+                        onProgressStats(totalValidRows, duplicateCount)
                     }
                 }
             }
         }
 
         if (batch.isNotEmpty()) {
+            if (isCancelled()) throw CancellationException("Impor dibatalkan oleh pengguna.")
             onLbpBatch(batch)
             batch.clear()
-            onProgress(totalValidRows)
+            onProgressStats(totalValidRows, duplicateCount)
         }
 
-        require(totalValidRows > 0) { "LBP: tidak ditemukan baris transaksi yang valid." }
+        require(totalValidRows > 0 || duplicateCount > 0) { "LBP: tidak ditemukan baris transaksi yang valid." }
         return StreamingParseSummary(
             fileType = "LBP",
             rowCount = totalValidRows,
             months = months.sorted(),
             errors = errors,
-            totalErrorCount = totalErrorCount
+            totalErrorCount = totalErrorCount,
+            duplicateCount = duplicateCount
+        )
+    }
+
+    /**
+     * True streaming Excel .xlsx ingestion for large LBP / DMP workbooks without loading
+     * the entire workbook or building a giant intermediate text buffer in RAM.
+     */
+    suspend fun streamParseXlsxFile(
+        fileName: String,
+        xlsxFile: java.io.File,
+        batchSize: Int = 2_500,
+        existingDedupKeys: MutableSet<String>? = null,
+        isCancelled: () -> Boolean = { false },
+        onPrepareFileType: suspend (fileType: String) -> Unit,
+        onLbpBatch: (List<TransactionEntity>) -> Unit,
+        onDmpBatch: (List<OutletMasterEntity>) -> Unit,
+        onProgressStats: (rowsImported: Int, duplicatesSkipped: Int) -> Unit = { _, _ -> }
+    ): StreamingParseSummary {
+        val previewRows = M245LargeDataEngine.peekXlsxRows(xlsxFile, maxRows = 25)
+        require(previewRows.isNotEmpty()) { "File Excel $fileName kosong." }
+
+        val previewLines = previewRows.map { row -> row.joinToString("|") }
+        val detectedType = detectFileType(previewLines.joinToString("\n"))
+        onPrepareFileType(detectedType)
+
+        val stringPool = HashMap<String, String>(4096)
+        fun intern(value: String): String {
+            if (value.isEmpty()) return ""
+            val existing = stringPool[value]
+            if (existing != null) return existing
+            if (stringPool.size < 16_000) stringPool[value] = value
+            return value
+        }
+
+        val errors = ArrayList<ParseError>(64)
+        var totalErrorCount = 0
+        var duplicateCount = 0
+        val months = LinkedHashSet<String>()
+        var totalValidRows = 0
+        val internedFileName = intern(fileName)
+        val whitespaceRegex = Regex("\\s+")
+
+        if (detectedType == "DMP") {
+            val headerIdx = findHeaderLine(previewLines, dmpHeaderRegex)
+            require(headerIdx >= 0) { "Header DMP tidak ditemukan di file Excel." }
+            val nh = previewRows[headerIdx].map { normKey(it.trim()) }
+            val idx = HashMap<String, Int>()
+            for ((key, aliases) in DMP_ALIASES) {
+                var found = -1
+                for (alias in aliases) {
+                    val j = nh.indexOf(normKey(alias))
+                    if (j >= 0) {
+                        found = j
+                        break
+                    }
+                }
+                idx[key] = found
+            }
+            require((idx["outletno"] ?: -1) >= 0 || (idx["outlet"] ?: -1) >= 0) {
+                "File DMP Excel membutuhkan kolom No Outlet atau Nama Outlet."
+            }
+
+            val outletsMap = LinkedHashMap<String, OutletMasterEntity>()
+            var nonBlankSeen = 0
+            M245LargeDataEngine.streamXlsxRows(xlsxFile = xlsxFile, isCancelled = isCancelled) { _, cells ->
+                if (nonBlankSeen <= headerIdx) {
+                    nonBlankSeen++
+                    return@streamXlsxRows
+                }
+                nonBlankSeen++
+                fun cell(key: String): String {
+                    val col = idx[key] ?: -1
+                    return if (col in cells.indices) cells[col].trim() else ""
+                }
+                val no = cell("outletno")
+                val nm = cell("outlet")
+                val key = no.ifBlank { nm }
+                if (key.isBlank()) return@streamXlsxRows
+                val kredit = toNum(cell("kreditlimit")).takeIf { it.isFinite() } ?: 0.0
+                outletsMap[key] = OutletMasterEntity(
+                    outletKey = key,
+                    fileName = internedFileName,
+                    outletNo = no,
+                    outlet = nm.ifBlank { no },
+                    rayon = intern(cell("rayon").replace(whitespaceRegex, " ").trim().ifBlank { "—" }),
+                    kabupaten = intern(cell("kabupaten").ifBlank { "—" }),
+                    kecamatan = intern(cell("kecamatan").ifBlank { "—" }),
+                    kelurahan = intern(cell("kelurahan").ifBlank { "—" }),
+                    tipe = intern(cell("tipe").ifBlank { "—" }),
+                    grup = intern(cell("grup").ifBlank { "—" }),
+                    channel = intern(cell("channel").ifBlank { "—" }),
+                    salesman = intern(cell("salesman").ifBlank { "—" }),
+                    salesTeam = intern(cell("salesteam").ifBlank { "—" }),
+                    kreditLimit = kredit
+                )
+            }
+            val allOutlets = outletsMap.values.toList()
+            require(allOutlets.isNotEmpty()) { "DMP Excel: tidak ditemukan baris master outlet yang valid." }
+            var flushed = 0
+            allOutlets.chunked(batchSize).forEach { chunk ->
+                if (isCancelled()) throw CancellationException("Impor dibatalkan oleh pengguna.")
+                onDmpBatch(chunk)
+                flushed += chunk.size
+                onProgressStats(flushed, 0)
+            }
+            return StreamingParseSummary(
+                fileType = "DMP",
+                rowCount = allOutlets.size,
+                months = emptyList(),
+                errors = errors,
+                totalErrorCount = totalErrorCount,
+                duplicateCount = 0
+            )
+        }
+
+        // Streaming LBP Excel path: flushes every [batchSize] rows directly to SQLite (O(1) RAM)
+        val headerIdx = findHeaderLine(previewLines, headerScanRegex)
+        require(headerIdx >= 0) { "Header LBP tidak ditemukan pada 25 baris pertama Excel." }
+        val nh = previewRows[headerIdx].map { normKey(it.trim()) }
+        val idx = HashMap<String, Int>()
+        for ((key, aliases) in LBP_ALIASES) {
+            var found = -1
+            for (alias in aliases) {
+                val j = nh.indexOf(normKey(alias))
+                if (j >= 0) {
+                    found = j
+                    break
+                }
+            }
+            idx[key] = found
+        }
+        require((idx["date"] ?: -1) >= 0) { "Kolom Tanggal tidak ditemukan di Excel." }
+        require((idx["amount"] ?: -1) >= 0 || (idx["total"] ?: -1) >= 0) {
+            "Kolom AMOUNT / Total tidak ditemukan di Excel."
+        }
+
+        val currentBatch = ArrayList<TransactionEntity>(batchSize)
+        var nonBlankSeen = 0
+
+        M245LargeDataEngine.streamXlsxRows(xlsxFile = xlsxFile, isCancelled = isCancelled) { rowNum, cells ->
+            if (nonBlankSeen <= headerIdx) {
+                nonBlankSeen++
+                return@streamXlsxRows
+            }
+            nonBlankSeen++
+
+            fun cell(key: String): String {
+                val col = idx[key] ?: -1
+                return if (col in cells.indices) cells[col].trim() else ""
+            }
+
+            val dayIso = parseIsoDate(cell("date"))
+            if (dayIso == null) {
+                totalErrorCount++
+                if (errors.size < 2_000) {
+                    errors.add(ParseError(fileName, rowNum, "Tanggal tidak valid", cells.joinToString(" | ").take(120)))
+                }
+                return@streamXlsxRows
+            }
+
+            val isRet = M245ValueParser.isReturnType(cell("transtype"))
+            val amountRaw = toNum(cell("amount"))
+            val totalRaw = toNum(cell("total"))
+            val disc = toNum(cell("disc")).takeIf { it.isFinite() } ?: 0.0
+            val disc1 = toNum(cell("disc1kh")).takeIf { it.isFinite() } ?: 0.0
+            val pro = toNum(cell("proamount")).takeIf { it.isFinite() } ?: 0.0
+
+            val amount = when {
+                amountRaw.isFinite() -> abs(amountRaw)
+                totalRaw.isFinite() -> abs(totalRaw)
+                else -> Double.NaN
+            }
+            val total = when {
+                totalRaw.isFinite() -> abs(totalRaw)
+                amount.isFinite() -> abs(amount - disc - disc1 - pro)
+                else -> Double.NaN
+            }
+
+            if (!amount.isFinite() && !total.isFinite()) {
+                totalErrorCount++
+                if (errors.size < 2_000) {
+                    errors.add(ParseError(fileName, rowNum, "Nilai amount/total tidak valid", cells.joinToString(" | ").take(120)))
+                }
+                return@streamXlsxRows
+            }
+
+            val qty = abs(toNum(cell("qty")).takeIf { it.isFinite() } ?: 0.0)
+            val kemasan = intern(cell("kemasan"))
+            val cartonFactor = parseCartonFactor(kemasan)
+            val qtyCarton = if (cartonFactor.isFinite() && cartonFactor > 0.0) qty / cartonFactor else 0.0
+
+            val outletNo = intern(cell("outletno"))
+            val outletName = intern(cell("outlet").ifBlank { "(tanpa nama)" })
+            val product = intern(cell("product").ifBlank { "(tanpa nama)" })
+            val pcode = intern(cell("pcode").ifBlank { product })
+            val periode = intern(com.example.domain.M245Formatters.normalizeFiscalPeriod(cell("periode")))
+            val week = intern(M245ValueParser.normalizeWeekColumn(cell("week")))
+
+            val entity = TransactionEntity(
+                fileName = internedFileName,
+                day = intern(dayIso),
+                periode = periode,
+                week = week,
+                invoice = cell("invoice").ifBlank { "-" },
+                tt = if (isRet) "R" else "F",
+                salesman = intern(cell("salesman").ifBlank { "—" }),
+                salesTeam = intern(cell("salesteam").ifBlank { "—" }),
+                rayon = intern(cell("rayon").replace(whitespaceRegex, " ").trim().ifBlank { "—" }),
+                outletNo = outletNo,
+                outlet = outletName,
+                outletKey = intern("$outletNo|$outletName"),
+                tipe = intern(cell("tipe").ifBlank { "—" }),
+                pcode = pcode,
+                product = product,
+                kemasan = kemasan,
+                cartonFactor = if (cartonFactor.isFinite()) cartonFactor else 0.0,
+                subbrand = intern(cell("subbrandname").ifBlank { "—" }),
+                divisi = intern(cell("divisi").ifBlank { "—" }),
+                qty = qty,
+                netQty = if (isRet) -qty else qty,
+                qtyCarton = qtyCarton,
+                netCarton = if (isRet) -qtyCarton else qtyCarton,
+                amount = if (amount.isFinite()) amount else 0.0,
+                disc = disc,
+                disc1kh = disc1,
+                pro = pro,
+                total = if (isRet) -(if (total.isFinite()) total else amount) else (if (total.isFinite()) total else amount),
+                channel = intern(cell("channel").ifBlank { "—" }),
+                kabupaten = intern(cell("kabupaten").ifBlank { "—" }),
+                kecamatan = intern(cell("kecamatan").ifBlank { "—" }),
+                kelurahan = intern(cell("kelurahan").ifBlank { "—" })
+            )
+
+            if (existingDedupKeys != null) {
+                val sig = M245LargeDataEngine.transactionDedupKey(entity)
+                if (!existingDedupKeys.add(sig)) {
+                    duplicateCount++
+                    return@streamXlsxRows
+                }
+            }
+
+            if (periode.isNotEmpty()) months.add(periode)
+            currentBatch.add(entity)
+            totalValidRows++
+
+            if (currentBatch.size >= batchSize) {
+                if (isCancelled()) throw CancellationException("Impor dibatalkan oleh pengguna.")
+                onLbpBatch(currentBatch)
+                currentBatch.clear()
+                onProgressStats(totalValidRows, duplicateCount)
+            }
+        }
+
+        if (currentBatch.isNotEmpty()) {
+            if (isCancelled()) throw CancellationException("Impor dibatalkan oleh pengguna.")
+            onLbpBatch(currentBatch)
+            currentBatch.clear()
+            onProgressStats(totalValidRows, duplicateCount)
+        }
+
+        require(totalValidRows > 0 || duplicateCount > 0) { "LBP Excel: tidak ditemukan baris transaksi yang valid." }
+        return StreamingParseSummary(
+            fileType = "LBP",
+            rowCount = totalValidRows,
+            months = months.sorted(),
+            errors = errors,
+            totalErrorCount = totalErrorCount,
+            duplicateCount = duplicateCount
         )
     }
 }

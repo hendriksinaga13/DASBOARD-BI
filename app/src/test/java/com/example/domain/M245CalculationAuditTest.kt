@@ -7,8 +7,14 @@ import com.example.data.local.OutletMasterEntity
 import com.example.data.local.ProductMasterEntity
 import com.example.data.local.StockCardEntity
 import com.example.data.local.TransactionEntity
+import com.example.data.parser.M245LargeDataEngine
 import com.example.data.parser.M245Parser
 import com.example.data.parser.M245ValueParser
+import com.example.data.parser.ParseError
+import java.io.ByteArrayInputStream
+import java.io.File
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.runBlocking
 import com.example.domain.settings.DivisionTargetEntry
 import com.example.domain.settings.DynamicKpiAccent
 import com.example.domain.settings.DynamicKpiMetric
@@ -1901,6 +1907,92 @@ class M245CalculationAuditTest {
         assertEquals("ins_crit_1", rows[0][0])
         assertEquals("Kritis", rows[0][2])
         assertEquals("Diproses", rows[1][3])
+    }
+
+    @Test
+    fun largeDataEngine_dedupKeyAndStreamingCsvSkipsDuplicatesAndSupportsCancel() = runBlocking {
+        val csv = """
+            Tanggal|Periode|Faktur|TransType|Salesman|No Outlet|Nama Outlet|PCODE|Nama Produk|QTY|AMOUNT|Total
+            2025-11-01|P11|INV-001|F|BUDI|O1|TOKO A|P1|KOPI|10|100000|100000
+            2025-11-01|P11|INV-001|F|BUDI|O1|TOKO A|P1|KOPI|10|100000|100000
+            2025-11-02|P11|INV-002|F|BUDI|O1|TOKO A|P2|TEH|5|50000|50000
+            INVALID_DATE|P11|INV-003|F|BUDI|O1|TOKO A|P3|SUSU|1|10000|10000
+        """.trimIndent()
+
+        val saved = mutableListOf<TransactionEntity>()
+        val dedupSet = HashSet<String>()
+        val summary = M245Parser.streamParseCsvFile(
+            fileName = "lbp_test.csv",
+            openStream = { ByteArrayInputStream(csv.toByteArray(Charsets.UTF_8)) },
+            batchSize = 10,
+            existingDedupKeys = dedupSet,
+            onPrepareFileType = {},
+            onLbpBatch = { saved.addAll(it) },
+            onDmpBatch = {}
+        )
+
+        assertEquals("LBP", summary.fileType)
+        assertEquals(2, summary.rowCount)
+        assertEquals(1, summary.duplicateCount)
+        assertEquals(1, summary.totalErrorCount)
+        assertEquals(2, saved.size)
+
+        // Verify cancellation immediately aborts streaming with CancellationException
+        var cancelledCaught = false
+        try {
+            M245Parser.streamParseCsvFile(
+                fileName = "lbp_cancel.csv",
+                openStream = { ByteArrayInputStream(csv.toByteArray(Charsets.UTF_8)) },
+                batchSize = 1,
+                isCancelled = { true },
+                onPrepareFileType = {},
+                onLbpBatch = {},
+                onDmpBatch = {}
+            )
+        } catch (_: CancellationException) {
+            cancelledCaught = true
+        }
+        assertTrue("Streaming CSV must abort cleanly when cancelled", cancelledCaught)
+    }
+
+    @Test
+    fun largeDataEngine_zipBackupCompressAndExtractRoundTrip() {
+        val tempDir = File(System.getProperty("java.io.tmpdir"), "m245_zip_test_${System.currentTimeMillis()}").apply { mkdirs() }
+        try {
+            val sourceDb = File(tempDir, "sample_backup.db")
+            val payload = ("SQLite format 3\u0000" + "M245_TEST_DATA_".repeat(500)).toByteArray(Charsets.UTF_8)
+            sourceDb.writeBytes(payload)
+
+            val zipFile = File(tempDir, "sample_backup.m245.zip")
+            M245LargeDataEngine.compressFileToZip(sourceDb, zipFile, "sample_backup.db")
+
+            assertTrue(zipFile.exists())
+            assertTrue("ZIP backup must be much smaller than repetitive raw payload", zipFile.length() < sourceDb.length() / 2)
+            assertTrue(M245LargeDataEngine.isZipHeader(zipFile.readBytes().copyOf(4)))
+
+            val (extracted, innerName) = M245LargeDataEngine.extractBackupFromZip(zipFile, tempDir)
+            assertTrue(extracted.exists())
+            assertEquals("sample_backup.db", innerName)
+            assertEquals(payload.size, extracted.readBytes().size)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun largeDataEngine_parseErrorsCsvEscapingAndBom() {
+        val errors = listOf(
+            ParseError("lbp_jan.csv", 12, "Tanggal tidak valid", "foo,\"bar\",baz"),
+            ParseError("lbp_jan.csv", 45, "Nilai amount/total tidak valid", "2025-11-01|ABC")
+        )
+        val (headers, rows) = M245LargeDataEngine.buildParseErrorsCsv(errors)
+        assertEquals(4, headers.size)
+        assertEquals(2, rows.size)
+        assertEquals("lbp_jan.csv", rows[0][0])
+        assertEquals("12", rows[0][1])
+        assertEquals("Tanggal tidak valid", rows[0][2])
+        assertEquals("foo,\"bar\",baz", rows[0][3])
+        assertEquals("45", rows[1][1])
     }
 }
 

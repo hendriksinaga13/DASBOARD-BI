@@ -22,7 +22,12 @@ data class UploadedFileEntity(
         Index(value = ["periode"]),
         Index(value = ["day"]),
         Index(value = ["salesman"]),
-        Index(value = ["outletKey"])
+        Index(value = ["outletKey"]),
+        Index(value = ["periode", "id"]),
+        Index(value = ["periode", "salesman"]),
+        Index(value = ["periode", "outletKey"]),
+        Index(value = ["periode", "pcode"]),
+        Index(value = ["fileName", "id"])
     ]
 )
 data class TransactionEntity(

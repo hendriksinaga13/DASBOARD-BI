@@ -1203,6 +1203,8 @@ fun M245App(
                         AppTab.DATA -> DataScreen(
                             uiState = uiState,
                             onOpenFilePicker = openDocumentPicker,
+                            onCancelImport = viewModel::cancelActiveImport,
+                            onExportParseErrorsCsv = viewModel::exportParseErrorsCsv,
                             onOpenProductImportPicker = openProductImportPicker,
                             onSaveProductMaster = viewModel::saveProductMaster,
                             onDeleteProductMaster = viewModel::deleteProductMaster,
@@ -1214,7 +1216,11 @@ fun M245App(
                             onExportFilteredCsv = viewModel::exportFilteredTransactionsCsv,
                             onOptimizeDatabase = viewModel::optimizeDatabase,
                             onRebuildRollups = viewModel::rebuildDatabaseRollups,
-                            onArchiveOldMonths = { viewModel.archiveOldPeriods(keepHotMonths = 4) },
+                            onArchiveOldMonths = { viewModel.archiveOldPeriods(keepHotMonths = uiState.hotMonthsRetention) },
+                            onChangeHotMonthsRetention = viewModel::setHotMonthsRetention,
+                            onCheckIntegrity = viewModel::checkDatabaseIntegrity,
+                            onArchiveSinglePeriod = viewModel::archiveSinglePeriod,
+                            onDeletePeriodData = viewModel::deletePeriodData,
                             onResetDatabase = viewModel::resetDatabase
                         )
                     }

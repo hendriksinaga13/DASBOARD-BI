@@ -33,12 +33,14 @@ import com.example.data.local.TransactionEntity
 import com.example.data.local.UploadedFileEntity
 import com.example.data.parser.DemoDataGenerator
 import com.example.data.parser.M245DatabaseTransferEngine
+import com.example.data.parser.M245LargeDataEngine
 import com.example.data.parser.M245Parser
 import com.example.data.parser.M245ProductParser
 import com.example.data.parser.ParseError
 import com.example.data.parser.ParsedFilePayload
 import com.example.domain.AppThemeMode
 import com.example.domain.DatabaseArchiveResult
+import com.example.domain.DatabaseIntegrityReport
 import com.example.domain.DatabaseOptimizeResult
 import com.example.domain.DatabaseStorageHealth
 import com.example.domain.DbImportCategory
@@ -46,13 +48,15 @@ import com.example.domain.DbImportInspection
 import com.example.domain.DbImportMode
 import com.example.domain.DbSourceFormat
 import com.example.domain.LAST_FILTER_SESSION_SETTING_KEY
+import com.example.domain.M245AnalyticsEngine
+import com.example.domain.M245Formatters
+import com.example.domain.PeriodStorageItem
 import com.example.domain.ShareDetectedKind
 import com.example.domain.ShareImportTarget
 import com.example.domain.ShareReceiverEngine
 import com.example.domain.StagedShareItem
 import com.example.domain.settings.DynamicKpiRuleEngine
 import java.io.BufferedReader
-import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStreamReader
@@ -60,7 +64,9 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 
@@ -68,7 +74,9 @@ data class ImportSummary(
     val fileName: String,
     val fileType: String,
     val rowCount: Int,
-    val errors: List<ParseError>
+    val errors: List<ParseError>,
+    val duplicateCount: Int = 0,
+    val rowsPerSec: Int = 0
 )
 
 class M245Repository(
@@ -106,7 +114,8 @@ class M245Repository(
 
     suspend fun importDocumentUri(
         uri: Uri,
-        onProgress: (String) -> Unit = {}
+        onProgress: (String) -> Unit = {},
+        isCancelled: () -> Boolean = { false }
     ): ImportSummary = withContext(Dispatchers.IO) {
         val (displayName, sizeBytes) = queryFileMeta(uri)
 
@@ -123,20 +132,35 @@ class M245Repository(
             )
         }
 
-        // Excel .xlsx support for LBP & DMP via lightweight pure-Kotlin OpenXML reader
+        // True streaming Excel .xlsx ingestion (O(1) RAM: copies URI to temp file then XML-streams)
         if (displayName.lowercase(Locale.ROOT).endsWith(".xlsx")) {
-            onProgress("Membaca sheet Excel $displayName…")
-            val bytes = appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                ?: throw IllegalArgumentException("Gagal membuka file Excel $displayName")
-            val rows = M245ProductParser.parseXlsxRows(bytes)
-            val pipeText = ShareReceiverEngine.rowsToPipeDelimitedText(rows)
-            val effectiveSize = if (sizeBytes > 0L) sizeBytes else bytes.size.toLong()
-            return@withContext streamImportTabularText(
-                displayName = displayName,
-                sizeBytes = effectiveSize,
-                openStream = { ByteArrayInputStream(pipeText.toByteArray(Charsets.UTF_8)) },
-                onProgress = onProgress
-            )
+            val tempDir = File(appContext.cacheDir, "xlsx_imports").apply { mkdirs() }
+            val tempXlsx = File(tempDir, "import_${System.currentTimeMillis()}.xlsx")
+            try {
+                onProgress("Menyiapkan stream Excel $displayName…")
+                appContext.contentResolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(tempXlsx).use { output ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            if (isCancelled()) throw CancellationException("Impor dibatalkan oleh pengguna.")
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            output.write(buffer, 0, read)
+                        }
+                    }
+                } ?: throw IllegalArgumentException("Gagal membuka file Excel $displayName")
+
+                val effectiveSize = if (sizeBytes > 0L) sizeBytes else tempXlsx.length()
+                return@withContext streamImportXlsxFile(
+                    displayName = displayName,
+                    sizeBytes = effectiveSize,
+                    xlsxFile = tempXlsx,
+                    onProgress = onProgress,
+                    isCancelled = isCancelled
+                )
+            } finally {
+                runCatching { tempXlsx.delete() }
+            }
         }
 
         // High-throughput memory-bounded streaming import for CSV/TSV/TXT LBP & DMP (supports 100MB - 500MB+)
@@ -144,28 +168,28 @@ class M245Repository(
             displayName = displayName,
             sizeBytes = sizeBytes,
             openStream = { appContext.contentResolver.openInputStream(uri) },
-            onProgress = onProgress
+            onProgress = onProgress,
+            isCancelled = isCancelled
         )
     }
 
     suspend fun importStagedDocumentFile(
         stagedFile: File,
         displayName: String,
-        onProgress: (String) -> Unit = {}
+        onProgress: (String) -> Unit = {},
+        isCancelled: () -> Boolean = { false }
     ): ImportSummary = withContext(Dispatchers.IO) {
         require(stagedFile.exists()) { "File sementara '$displayName' tidak ditemukan." }
         val sizeBytes = stagedFile.length()
         val lower = displayName.lowercase(Locale.ROOT)
 
         if (lower.endsWith(".xlsx") || isFileZipMagic(stagedFile)) {
-            onProgress("Membaca sheet Excel $displayName…")
-            val rows = M245ProductParser.parseXlsxRows(stagedFile.readBytes())
-            val pipeText = ShareReceiverEngine.rowsToPipeDelimitedText(rows)
-            return@withContext streamImportTabularText(
+            return@withContext streamImportXlsxFile(
                 displayName = displayName,
                 sizeBytes = sizeBytes,
-                openStream = { ByteArrayInputStream(pipeText.toByteArray(Charsets.UTF_8)) },
-                onProgress = onProgress
+                xlsxFile = stagedFile,
+                onProgress = onProgress,
+                isCancelled = isCancelled
             )
         }
 
@@ -173,24 +197,38 @@ class M245Repository(
             displayName = displayName,
             sizeBytes = sizeBytes,
             openStream = { stagedFile.inputStream() },
-            onProgress = onProgress
+            onProgress = onProgress,
+            isCancelled = isCancelled
         )
     }
 
-    private suspend fun streamImportTabularText(
+    private suspend fun streamImportXlsxFile(
         displayName: String,
         sizeBytes: Long,
-        openStream: () -> java.io.InputStream?,
-        onProgress: (String) -> Unit
+        xlsxFile: File,
+        onProgress: (String) -> Unit,
+        isCancelled: () -> Boolean
     ): ImportSummary {
-        onProgress("Menganalisis header $displayName…")
+        if (isCancelled()) throw CancellationException("Impor dibatalkan oleh pengguna.")
+        val startedMs = System.currentTimeMillis()
+        val database = M245Database.getInstance(appContext)
+        val writableDb = database.openHelper.writableDatabase
+        onProgress("Menganalisis header & cek duplikat $displayName…")
+
+        val existingDedupKeys = runCatching {
+            M245LargeDataEngine.loadExistingDedupKeys(writableDb, excludeFileName = displayName)
+        }.getOrElse { HashSet() }
+
         var didModifyDb = false
         return try {
-            val streamResult = M245Parser.streamParseCsvFile(
+            val streamResult = M245Parser.streamParseXlsxFile(
                 fileName = displayName,
-                openStream = openStream,
-                batchSize = 1_500,
+                xlsxFile = xlsxFile,
+                batchSize = 2_500,
+                existingDedupKeys = existingDedupKeys,
+                isCancelled = isCancelled,
                 onPrepareFileType = { fileType ->
+                    if (isCancelled()) throw CancellationException("Impor dibatalkan oleh pengguna.")
                     didModifyDb = true
                     if (fileType == "DMP") {
                         dao.deleteOutletsByFile(displayName)
@@ -199,15 +237,27 @@ class M245Repository(
                     }
                 },
                 onLbpBatch = { batch ->
-                    dao.insertTransactions(batch)
+                    M245LargeDataEngine.insertTransactionsFast(writableDb, batch)
                 },
                 onDmpBatch = { batch ->
-                    dao.upsertMasterOutlets(batch)
+                    M245LargeDataEngine.upsertOutletsFast(writableDb, batch)
                 },
-                onProgress = { count ->
-                    onProgress("Streaming $displayName · %,d baris tersimpan…".format(Locale("id", "ID"), count))
+                onProgressStats = { count, dupes ->
+                    val elapsedSec = ((System.currentTimeMillis() - startedMs) / 1000.0).coerceAtLeast(0.1)
+                    val rate = (count / elapsedSec).toInt()
+                    val dupNote = if (dupes > 0) " · %,d duplikat dilewati".format(Locale("id", "ID"), dupes) else ""
+                    onProgress(
+                        "Stream XLSX $displayName · %,d baris (%,d/dtk)%s…".format(
+                            Locale("id", "ID"),
+                            count,
+                            rate,
+                            dupNote
+                        )
+                    )
                 }
             )
+
+            if (isCancelled()) throw CancellationException("Impor dibatalkan oleh pengguna.")
 
             val now = System.currentTimeMillis()
             val meta = UploadedFileEntity(
@@ -220,20 +270,123 @@ class M245Repository(
                 uploadedAt = now
             )
             dao.upsertFile(meta)
+            database.invalidationTracker.refreshVersionsAsync()
             if (!streamResult.fileType.equals("DMP", ignoreCase = true)) {
                 onProgress("Menyusun tabel rekap cepat SQLite (Rollup)…")
                 runCatching { rebuildRollupTables() }
             }
             runLightweightDbOptimize()
+            val elapsedSec = ((System.currentTimeMillis() - startedMs) / 1000.0).coerceAtLeast(0.1)
+            val rowsPerSec = (streamResult.rowCount / elapsedSec).toInt().coerceAtLeast(0)
             ImportSummary(
                 fileName = displayName,
                 fileType = streamResult.fileType,
                 rowCount = streamResult.rowCount,
-                errors = streamResult.errors
+                errors = streamResult.errors,
+                duplicateCount = streamResult.duplicateCount,
+                rowsPerSec = rowsPerSec
             )
         } catch (t: Throwable) {
             if (didModifyDb) {
-                runCatching { dao.removeFileCompletely(displayName) }
+                withContext(NonCancellable) {
+                    runCatching { dao.removeFileCompletely(displayName) }
+                    runCatching { database.invalidationTracker.refreshVersionsAsync() }
+                }
+            }
+            throw t
+        }
+    }
+
+    private suspend fun streamImportTabularText(
+        displayName: String,
+        sizeBytes: Long,
+        openStream: () -> java.io.InputStream?,
+        onProgress: (String) -> Unit,
+        isCancelled: () -> Boolean = { false }
+    ): ImportSummary {
+        if (isCancelled()) throw CancellationException("Impor dibatalkan oleh pengguna.")
+        val startedMs = System.currentTimeMillis()
+        val database = M245Database.getInstance(appContext)
+        val writableDb = database.openHelper.writableDatabase
+        onProgress("Menganalisis header & cek duplikat $displayName…")
+
+        val existingDedupKeys = runCatching {
+            M245LargeDataEngine.loadExistingDedupKeys(writableDb, excludeFileName = displayName)
+        }.getOrElse { HashSet() }
+
+        var didModifyDb = false
+        return try {
+            val streamResult = M245Parser.streamParseCsvFile(
+                fileName = displayName,
+                openStream = openStream,
+                batchSize = 2_500,
+                existingDedupKeys = existingDedupKeys,
+                isCancelled = isCancelled,
+                onPrepareFileType = { fileType ->
+                    if (isCancelled()) throw CancellationException("Impor dibatalkan oleh pengguna.")
+                    didModifyDb = true
+                    if (fileType == "DMP") {
+                        dao.deleteOutletsByFile(displayName)
+                    } else {
+                        dao.deleteTransactionsByFile(displayName)
+                    }
+                },
+                onLbpBatch = { batch ->
+                    M245LargeDataEngine.insertTransactionsFast(writableDb, batch)
+                },
+                onDmpBatch = { batch ->
+                    M245LargeDataEngine.upsertOutletsFast(writableDb, batch)
+                },
+                onProgressStats = { count, dupes ->
+                    val elapsedSec = ((System.currentTimeMillis() - startedMs) / 1000.0).coerceAtLeast(0.1)
+                    val rate = (count / elapsedSec).toInt()
+                    val dupNote = if (dupes > 0) " · %,d duplikat dilewati".format(Locale("id", "ID"), dupes) else ""
+                    onProgress(
+                        "Streaming $displayName · %,d baris (%,d/dtk)%s…".format(
+                            Locale("id", "ID"),
+                            count,
+                            rate,
+                            dupNote
+                        )
+                    )
+                }
+            )
+
+            if (isCancelled()) throw CancellationException("Impor dibatalkan oleh pengguna.")
+
+            val now = System.currentTimeMillis()
+            val meta = UploadedFileEntity(
+                fileName = displayName,
+                fileType = streamResult.fileType,
+                sizeBytes = sizeBytes,
+                rowCount = streamResult.rowCount,
+                errorCount = streamResult.totalErrorCount,
+                monthsCsv = streamResult.months.joinToString(","),
+                uploadedAt = now
+            )
+            dao.upsertFile(meta)
+            database.invalidationTracker.refreshVersionsAsync()
+            if (!streamResult.fileType.equals("DMP", ignoreCase = true)) {
+                onProgress("Menyusun tabel rekap cepat SQLite (Rollup)…")
+                runCatching { rebuildRollupTables() }
+            }
+            runLightweightDbOptimize()
+            val elapsedSec = ((System.currentTimeMillis() - startedMs) / 1000.0).coerceAtLeast(0.1)
+            val rowsPerSec = (streamResult.rowCount / elapsedSec).toInt().coerceAtLeast(0)
+            ImportSummary(
+                fileName = displayName,
+                fileType = streamResult.fileType,
+                rowCount = streamResult.rowCount,
+                errors = streamResult.errors,
+                duplicateCount = streamResult.duplicateCount,
+                rowsPerSec = rowsPerSec
+            )
+        } catch (t: Throwable) {
+            if (didModifyDb) {
+                withContext(NonCancellable) {
+                    runCatching { dao.removeFileCompletely(displayName) }
+                    runCatching { database.invalidationTracker.refreshVersionsAsync() }
+                }
             }
             throw t
         }
@@ -349,6 +502,75 @@ class M245Repository(
         }
     }
 
+    suspend fun getHotMonthsRetentionOnce(): Int = withContext(Dispatchers.IO) {
+        runCatching {
+            dao.getSettingValueOnce(M245SharedDatasetCache.HOT_MONTHS_RETENTION_SETTING_KEY)
+                ?.trim()
+                ?.toIntOrNull()
+        }.getOrNull()?.coerceIn(1, 24) ?: M245RollupEngine.DEFAULT_KEEP_HOT_MONTHS
+    }
+
+    suspend fun saveHotMonthsRetention(months: Int): Int = withContext(Dispatchers.IO) {
+        val clamped = months.coerceIn(1, 24)
+        dao.upsertSetting(
+            AppSettingEntity(
+                settingKey = M245SharedDatasetCache.HOT_MONTHS_RETENTION_SETTING_KEY,
+                settingValue = clamped.toString()
+            )
+        )
+        M245SharedDatasetCache.setHotMonthsLimit(clamped)
+        clamped
+    }
+
+    suspend fun checkDatabaseIntegrity(): DatabaseIntegrityReport = withContext(Dispatchers.IO) {
+        val started = System.currentTimeMillis()
+        var isOk = true
+        val messages = mutableListOf<String>()
+        var pageCount = 0L
+        var pageSize = 4096L
+        var freelistCount = 0L
+
+        runCatching {
+            val db = M245Database.getInstance(appContext).openHelper.readableDatabase
+            db.query("PRAGMA quick_check(10)").use { c ->
+                while (c.moveToNext()) {
+                    val line = c.getString(0).orEmpty().trim()
+                    if (line.isNotEmpty()) {
+                        messages.add(line)
+                        if (!line.equals("ok", ignoreCase = true)) {
+                            isOk = false
+                        }
+                    }
+                }
+            }
+            pageCount = db.query("PRAGMA page_count").use { c ->
+                if (c.moveToFirst()) c.getLong(0) else 0L
+            }
+            pageSize = db.query("PRAGMA page_size").use { c ->
+                if (c.moveToFirst()) c.getLong(0) else 4096L
+            }
+            freelistCount = db.query("PRAGMA freelist_count").use { c ->
+                if (c.moveToFirst()) c.getLong(0) else 0L
+            }
+        }.onFailure { err ->
+            isOk = false
+            messages.add(err.localizedMessage ?: "Gagal menjalankan PRAGMA quick_check")
+        }
+
+        val durationMs = (System.currentTimeMillis() - started).coerceAtLeast(1L)
+        val summary = when {
+            isOk -> "Integritas SQLite OK (${pageCount} halaman · ${durationMs} ms)"
+            messages.isNotEmpty() -> "Peringatan integritas: ${messages.first()}"
+            else -> "Gagal verifikasi integritas database"
+        }
+
+        DatabaseIntegrityReport(
+            isOk = isOk,
+            summary = summary,
+            checkedAtMs = System.currentTimeMillis()
+        )
+    }
+
     suspend fun inspectDatabaseStorageHealth(): DatabaseStorageHealth = withContext(Dispatchers.IO) {
         val dbFile = appContext.getDatabasePath("m245_sales_intel.db")
         val walFile = File("${dbFile.path}-wal")
@@ -357,6 +579,8 @@ class M245Repository(
 
         var freelistBytes = 0L
         var journalMode = "WAL"
+        var integrityOk = true
+        var integritySummary = "SQLite Sehat (OK)"
         runCatching {
             val db = M245Database.getInstance(appContext).openHelper.readableDatabase
             val pageSize = db.query("PRAGMA page_size").use { c ->
@@ -369,6 +593,14 @@ class M245Repository(
             journalMode = db.query("PRAGMA journal_mode").use { c ->
                 if (c.moveToFirst()) c.getString(0).orEmpty().uppercase(Locale.ROOT) else "WAL"
             }.ifBlank { "WAL" }
+            val qc = db.query("PRAGMA quick_check(1)").use { c ->
+                if (c.moveToFirst()) c.getString(0).orEmpty().trim() else "ok"
+            }
+            integrityOk = qc.equals("ok", ignoreCase = true)
+            integritySummary = if (integrityOk) "SQLite Sehat (OK)" else "Perlu Cek: $qc"
+        }.onFailure { err ->
+            integrityOk = false
+            integritySummary = err.localizedMessage ?: "Gagal cek integritas"
         }
 
         val exportDir = File(appContext.cacheDir, "exports")
@@ -378,6 +610,7 @@ class M245Repository(
             0L
         }
 
+        val hotMonthsLimit = getHotMonthsRetentionOnce()
         val txCount = runCatching { dao.getTransactionCountOnce() }.getOrDefault(0)
         val outletCount = runCatching { dao.getMasterOutletCountOnce() }.getOrDefault(0)
         val monthlyRollupCount = runCatching { dao.getMonthlyRollupCountOnce() }.getOrDefault(0)
@@ -385,8 +618,32 @@ class M245Repository(
         val skuRecencyCount = runCatching { dao.getSkuRecencyCountOnce() }.getOrDefault(0)
         val archivedPeriodCount = runCatching { dao.getArchivedPeriodCountOnce() }.getOrDefault(0)
         val retention = runCatching {
-            M245RollupEngine.inspectRetention(dao, M245RollupEngine.DEFAULT_KEEP_HOT_MONTHS)
+            M245RollupEngine.inspectRetention(dao, hotMonthsLimit)
         }.getOrNull()
+
+        val cacheSnap = M245SharedDatasetCache.snapshot.value
+        val periodRowStats = runCatching { dao.getPeriodRowStatsOnce() }.getOrDefault(emptyList())
+        val periodRollupStats = runCatching { dao.getPeriodRollupStatsOnce() }.getOrDefault(emptyList())
+        val rollupByPeriod = periodRollupStats.associateBy { M245Formatters.normalizeFiscalPeriod(it.periode) }
+        val rowByPeriod = periodRowStats.associateBy { M245Formatters.normalizeFiscalPeriod(it.periode) }
+        val allPeriodKeys = (rowByPeriod.keys + rollupByPeriod.keys)
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .sortedWith { a, b -> M245AnalyticsEngine.comparePeriods(b, a) } // newest first
+
+        val periodItems = allPeriodKeys.map { p ->
+            val rStat = rowByPeriod[p]
+            val mStat = rollupByPeriod[p]
+            val rows = rStat?.rowCount ?: 0
+            PeriodStorageItem(
+                periode = p,
+                rawRowCount = rows,
+                netOmset = rStat?.netOmset ?: mStat?.netOmset ?: 0.0,
+                isHotInRam = p in cacheSnap.hotPeriods || (cacheSnap.hotPeriods.isEmpty() && p in retention?.hotPeriods.orEmpty()),
+                isArchived = (mStat?.isArchived ?: 0) > 0,
+                hasRollup = (mStat?.rollupRowCount ?: 0) > 0
+            )
+        }
 
         val rt = Runtime.getRuntime()
         val usedMb = ((rt.totalMemory() - rt.freeMemory()) / (1024L * 1024L)).toInt().coerceAtLeast(1)
@@ -407,6 +664,7 @@ class M245Repository(
             exportCacheBytes = exportCacheBytes,
             journalMode = journalMode,
             transactionCount = txCount,
+            loadedRamTxCount = cacheSnap.loadedTxCount,
             outletCount = outletCount,
             heapUsedMb = usedMb,
             heapMaxMb = maxMb,
@@ -414,11 +672,152 @@ class M245Repository(
             weeklyRollupCount = weeklyRollupCount,
             skuRecencyCount = skuRecencyCount,
             archivedPeriodCount = archivedPeriodCount,
+            hotMonthsLimit = hotMonthsLimit,
             hotPeriodCount = retention?.hotPeriods?.size ?: 0,
+            coldPeriodCount = cacheSnap.coldPeriods.size,
             archivablePeriodCount = retention?.archivablePeriods?.size ?: 0,
             archivableRowCount = retention?.archivableRowCount ?: 0,
-            archivablePeriodsLabel = archivableLabel
+            archivablePeriodsLabel = archivableLabel,
+            integrityOk = integrityOk,
+            integritySummary = integritySummary,
+            periodItems = periodItems
         )
+    }
+
+    suspend fun archiveSinglePeriod(periode: String): DatabaseArchiveResult = withContext(Dispatchers.IO) {
+        val normPeriod = M245Formatters.normalizeFiscalPeriod(periode)
+        require(normPeriod.isNotEmpty()) { "Periode tidak valid untuk diarsipkan." }
+
+        val started = System.currentTimeMillis()
+        val before = inspectDatabaseStorageHealth()
+        val beforeTotal = before.totalDbBytes
+        val database = M245Database.getInstance(appContext)
+        val db = database.openHelper.writableDatabase
+        val now = System.currentTimeMillis()
+
+        db.beginTransaction()
+        try {
+            db.execSQL("DELETE FROM summary_monthly_outlet WHERE periode = ?", arrayOf<Any>(normPeriod))
+            db.execSQL(
+                """
+                INSERT OR REPLACE INTO summary_monthly_outlet (
+                    periode, outletKey, outletNo, outlet, salesman, rayon, divisi,
+                    netOmset, netCarton, grossAmount, returnAmount, invoiceCount, skuCount,
+                    isArchived, updatedAt
+                )
+                SELECT
+                    periode,
+                    outletKey,
+                    COALESCE(MAX(outletNo), ''),
+                    COALESCE(MAX(outlet), ''),
+                    salesman,
+                    rayon,
+                    divisi,
+                    COALESCE(SUM(total), 0.0),
+                    COALESCE(SUM(netCarton), 0.0),
+                    COALESCE(SUM(CASE WHEN tt = 'F' THEN amount ELSE 0.0 END), 0.0),
+                    COALESCE(SUM(CASE WHEN tt = 'R' THEN ABS(total) ELSE 0.0 END), 0.0),
+                    COUNT(DISTINCT CASE WHEN invoice != '' THEN invoice END),
+                    COUNT(DISTINCT CASE WHEN pcode != '' THEN pcode ELSE product END),
+                    1,
+                    ?
+                FROM transactions
+                WHERE periode = ?
+                GROUP BY periode, outletKey, salesman, rayon, divisi
+                """.trimIndent(),
+                arrayOf<Any>(now, normPeriod)
+            )
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+
+        runCatching { db.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() } }
+        runCatching { db.query("PRAGMA optimize").use { it.moveToFirst() } }
+        database.invalidationTracker.refreshVersionsAsync()
+
+        val after = inspectDatabaseStorageHealth()
+        DatabaseArchiveResult(
+            archivedPeriods = listOf(normPeriod),
+            prunedRowCount = 0,
+            beforeBytes = beforeTotal,
+            afterBytes = after.totalDbBytes,
+            reclaimedBytes = (beforeTotal - after.totalDbBytes).coerceAtLeast(0L),
+            durationMs = (System.currentTimeMillis() - started).coerceAtLeast(1L),
+            health = after
+        )
+    }
+
+    suspend fun deletePeriodData(periode: String): DatabaseOptimizeResult = withContext(Dispatchers.IO) {
+        val normPeriod = M245Formatters.normalizeFiscalPeriod(periode)
+        require(normPeriod.isNotEmpty()) { "Periode tidak valid untuk dihapus." }
+
+        val started = System.currentTimeMillis()
+        val before = inspectDatabaseStorageHealth()
+        val beforeTotal = before.totalDbBytes
+        val database = M245Database.getInstance(appContext)
+        val db = database.openHelper.writableDatabase
+
+        dao.deleteTransactionsByPeriods(listOf(normPeriod))
+        dao.deleteMonthlyRollupsByPeriods(listOf(normPeriod))
+        dao.deleteWeeklyRollupsByPeriods(listOf(normPeriod))
+
+        // Refresh uploaded_files metadata so deleted periods are reflected cleanly
+        val files = dao.getAllFilesOnce()
+        for (f in files) {
+            if (f.fileType.equals("DMP", ignoreCase = true)) continue
+            val remainingMonths = f.monthsCsv
+                .split(",")
+                .map { M245Formatters.normalizeFiscalPeriod(it) }
+                .filter { it.isNotEmpty() && it != normPeriod }
+                .distinct()
+            val remainingCount = db.query(
+                "SELECT COUNT(*) FROM transactions WHERE fileName = ?",
+                arrayOf<Any>(f.fileName)
+            ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+            if (remainingCount == 0 && remainingMonths.isEmpty()) {
+                dao.deleteFileRecord(f.fileName)
+            } else if (remainingCount != f.rowCount || remainingMonths.joinToString(",") != f.monthsCsv) {
+                dao.upsertFile(
+                    f.copy(
+                        rowCount = remainingCount,
+                        monthsCsv = remainingMonths.joinToString(",")
+                    )
+                )
+            }
+        }
+
+        runCatching { rebuildRollupTables() }
+        runCatching { db.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() } }
+        runCatching { db.execSQL("VACUUM") }
+        runCatching { db.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() } }
+        runCatching { db.query("PRAGMA optimize").use { it.moveToFirst() } }
+        database.invalidationTracker.refreshVersionsAsync()
+
+        val after = inspectDatabaseStorageHealth()
+        DatabaseOptimizeResult(
+            beforeBytes = beforeTotal,
+            afterBytes = after.totalDbBytes,
+            reclaimedBytes = (beforeTotal - after.totalDbBytes).coerceAtLeast(0L),
+            clearedExportFiles = 0,
+            durationMs = (System.currentTimeMillis() - started).coerceAtLeast(1L),
+            health = after
+        )
+    }
+
+    suspend fun exportParseErrorsCsvAndShare(
+        errors: List<ParseError>,
+        sourceFileName: String = "impor"
+    ) = withContext(Dispatchers.IO) {
+        require(errors.isNotEmpty()) { "Tidak ada error validasi untuk diekspor." }
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
+        val safeBase = sourceFileName.substringBeforeLast('.')
+            .replace(Regex("[^a-zA-Z0-9_-]"), "_")
+            .take(24)
+            .ifBlank { "impor" }
+        val fileName = "m245_error_${safeBase}_$stamp.csv"
+        val (headers, rows) = M245LargeDataEngine.buildParseErrorsCsv(errors)
+        exportCsvAndShare(fileName = fileName, headers = headers, rows = rows)
     }
 
     suspend fun rebuildRollupTables(): RollupBuildStats = withContext(Dispatchers.IO) {
@@ -946,7 +1345,7 @@ class M245Repository(
         val (displayName, _) = queryFileMeta(uri)
         val lower = displayName.lowercase(Locale.ROOT)
         if (lower.endsWith(".db") || lower.endsWith(".sqlite") || lower.endsWith(".sqlite3") ||
-            lower.endsWith(".m245db") || lower.endsWith(".sql")
+            lower.endsWith(".m245db") || lower.endsWith(".sql") || lower.endsWith(".zip")
         ) {
             return@withContext true
         }
@@ -955,6 +1354,7 @@ class M245Repository(
         if (read <= 0) return@withContext false
         val slice = head.copyOf(read)
         M245DatabaseTransferEngine.isSqliteHeader(slice) ||
+            (M245LargeDataEngine.isZipHeader(slice) && !lower.endsWith(".xlsx")) ||
             ShareReceiverEngine.isSqlDumpContent(slice.toString(Charsets.UTF_8)) ||
             (lower.endsWith(".json") && M245DatabaseTransferEngine.isJsonSnapshotPrefix(slice))
     }
@@ -1067,47 +1467,60 @@ class M245Repository(
         val stockCards = dao.getAllStockCardsOnce()
 
         val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
-        val fileName = "m245_backup_$stamp.db"
-        val outFile = File(getExportsDir(), fileName)
+        val rawDbName = "m245_backup_$stamp.db"
+        val zipFileName = "m245_backup_$stamp.m245.zip"
+        val exportsDir = getExportsDir()
+        val rawDbFile = File(exportsDir, rawDbName)
+        val zipFile = File(exportsDir, zipFileName)
 
-        M245DatabaseTransferEngine.exportStandaloneSqliteDb(
-            outFile = outFile,
-            files = files,
-            transactions = transactions,
-            outlets = outlets,
-            settings = settings,
-            configs = configs,
-            logs = logs,
-            outletFollowUps = followUps,
-            competitorSurveys = surveys,
-            insightActions = insightActions,
-            filterPresets = filterPresets,
-            salesmanReportLogs = salesmanReportLogs,
-            rayonAliases = rayonAliases,
-            dailyActivities = dailyActivities,
-            dailyActivityCategories = dailyActivityCategories,
-            productMaster = productMaster,
-            stockCards = stockCards
-        )
+        try {
+            M245DatabaseTransferEngine.exportStandaloneSqliteDb(
+                outFile = rawDbFile,
+                files = files,
+                transactions = transactions,
+                outlets = outlets,
+                settings = settings,
+                configs = configs,
+                logs = logs,
+                outletFollowUps = followUps,
+                competitorSurveys = surveys,
+                insightActions = insightActions,
+                filterPresets = filterPresets,
+                salesmanReportLogs = salesmanReportLogs,
+                rayonAliases = rayonAliases,
+                dailyActivities = dailyActivities,
+                dailyActivityCategories = dailyActivityCategories,
+                productMaster = productMaster,
+                stockCards = stockCards
+            )
+
+            M245LargeDataEngine.compressFileToZip(
+                sourceFile = rawDbFile,
+                zipFile = zipFile,
+                entryName = rawDbName
+            )
+        } finally {
+            runCatching { rawDbFile.delete() }
+        }
 
         val log = DbTransferLogEntity(
             direction = "EXPORT",
-            fileName = fileName,
+            fileName = zipFileName,
             sourceFormat = DbSourceFormat.SQLITE_M245.code,
-            transferMode = "BACKUP",
+            transferMode = "BACKUP_ZIP",
             transactionCount = transactions.size,
             outletCount = outlets.size,
             settingCount = settings.size,
             configCount = configs.size,
-            sizeBytes = outFile.length(),
+            sizeBytes = zipFile.length(),
             createdAt = System.currentTimeMillis()
         )
         dao.insertDbTransferLog(log)
 
         shareExportedFile(
-            file = outFile,
-            mimeType = "application/x-sqlite3",
-            subject = fileName,
+            file = zipFile,
+            mimeType = "application/zip",
+            subject = zipFileName,
             chooserTitle = appContext.getString(R.string.export_db_chooser_title)
         )
         log
@@ -1554,11 +1967,11 @@ class M245Repository(
                 val isXlsxCandidate = safeName.lowercase(Locale.ROOT).endsWith(".xlsx") ||
                     (ShareReceiverEngine.isZipMagic(headBytes) && (resolvedMime.contains("spreadsheet") || resolvedMime.contains("excel")))
 
-                val xlsxHeaders = if (isXlsxCandidate && actualSize <= 25L * 1024L * 1024L) {
+                val xlsxHeaders = if (isXlsxCandidate) {
                     runCatching {
-                        val rows = M245ProductParser.parseXlsxRows(stagedFile.readBytes())
+                        val rows = M245LargeDataEngine.peekXlsxRows(stagedFile, maxRows = 15)
                         val headerHint = Regex("faktur|tanggal|outlet|produk|pcode|sku|salesman|qty|pelanggan|subbrand|kemasan", RegexOption.IGNORE_CASE)
-                        rows.take(15).firstOrNull { r -> r.any { headerHint.containsMatchIn(it) } }
+                        rows.firstOrNull { r -> r.any { headerHint.containsMatchIn(it) } }
                             ?: rows.firstOrNull { r -> r.any { it.isNotBlank() } }
                             ?: emptyList()
                     }.getOrDefault(emptyList())

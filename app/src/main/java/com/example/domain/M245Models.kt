@@ -536,6 +536,21 @@ data class SettingsHubUiState(
             editingDynamicKpiRule != null
 }
 
+data class PeriodStorageItem(
+    val periode: String,
+    val rawRowCount: Int = 0,
+    val netOmset: Double = 0.0,
+    val isHotInRam: Boolean = false,
+    val isArchived: Boolean = false,
+    val hasRollup: Boolean = false
+)
+
+data class DatabaseIntegrityReport(
+    val isOk: Boolean = true,
+    val summary: String = "Sehat (OK)",
+    val checkedAtMs: Long = 0L
+)
+
 data class DatabaseStorageHealth(
     val dbFileBytes: Long = 0L,
     val walFileBytes: Long = 0L,
@@ -543,6 +558,7 @@ data class DatabaseStorageHealth(
     val exportCacheBytes: Long = 0L,
     val journalMode: String = "WAL",
     val transactionCount: Int = 0,
+    val loadedRamTxCount: Int = 0,
     val outletCount: Int = 0,
     val heapUsedMb: Int = 0,
     val heapMaxMb: Int = 0,
@@ -550,10 +566,15 @@ data class DatabaseStorageHealth(
     val weeklyRollupCount: Int = 0,
     val skuRecencyCount: Int = 0,
     val archivedPeriodCount: Int = 0,
+    val hotMonthsLimit: Int = 4,
     val hotPeriodCount: Int = 0,
+    val coldPeriodCount: Int = 0,
     val archivablePeriodCount: Int = 0,
     val archivableRowCount: Int = 0,
-    val archivablePeriodsLabel: String = ""
+    val archivablePeriodsLabel: String = "",
+    val integrityOk: Boolean = true,
+    val integritySummary: String = "Sehat (OK)",
+    val periodItems: List<PeriodStorageItem> = emptyList()
 ) {
     val totalDbBytes: Long get() = dbFileBytes + walFileBytes
     val reclaimableBytes: Long get() = freelistBytes + exportCacheBytes
@@ -593,7 +614,12 @@ data class DashboardUiState(
     val computingTabs: Set<AppTab> = emptySet(),
     val isInsightsComputing: Boolean = false,
     val isImporting: Boolean = false,
+    val canCancelImport: Boolean = false,
     val importProgressText: String = "",
+    val lastImportDuplicatesSkipped: Int = 0,
+    val lastImportRowsPerSec: Int = 0,
+    val hotMonthsRetention: Int = 4,
+    val isCheckingIntegrity: Boolean = false,
     val isOptimizingDb: Boolean = false,
     val isArchivingOldMonths: Boolean = false,
     val isRebuildingRollups: Boolean = false,

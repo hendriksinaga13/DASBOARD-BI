@@ -135,6 +135,7 @@ import com.example.domain.settings.TargetRuleEngine
 import java.util.Locale
 import kotlin.math.max
 import kotlin.math.roundToLong
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -144,6 +145,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -171,6 +173,8 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
     private var computeJob: Job? = null
     private var insightJob: Job? = null
     private var persistLastFilterJob: Job? = null
+    private var activeImportJob: Job? = null
+    private var lastImportSourceFileName: String = "impor"
     private var hasRestoredLastFilter: Boolean = false
 
     // Lazy per-tab memoization caches (small bounded LRU to keep RAM low and tab switching 0ms)
@@ -329,6 +333,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                         totalHydrationRowCount = snap.totalTxCount,
                         workingDaysHk = effectiveHk,
                         currentMonthHkSummary = monthHkSummary,
+                        hotMonthsRetention = snap.hotMonthsLimit,
                         rayonAliases = aliases,
                         rayonAuditReport = snap.rayonAuditReport,
                         localFilters = emptyMap(),
@@ -339,6 +344,10 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                             selections = cleanedGlobalSelections
                         )
                     )
+                }
+                val activeMonthsNow = _uiState.value.filterState.activeMonths
+                if (activeMonthsNow.any { it in snap.coldPeriods }) {
+                    M245SharedDatasetCache.requestPeriodsLoaded(activeMonthsNow)
                 }
                 recomputeDashboard()
             }
@@ -1425,6 +1434,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
             _uiState.update { it.copy(snackbarMessage = "Pilih minimal 1 bulan/periode") }
             return
         }
+        M245SharedDatasetCache.requestPeriodsLoaded(months)
         _uiState.update { cur ->
             cur.copy(
                 filterState = cur.filterState.copy(activeMonths = months),
@@ -1454,6 +1464,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         } else {
             current + normMonth
         }
+        M245SharedDatasetCache.requestPeriodsLoaded(next)
         _uiState.update { state ->
             state.copy(
                 filterState = state.filterState.copy(
@@ -1479,6 +1490,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         } else {
             all.toSet()
         }
+        M245SharedDatasetCache.requestPeriodsLoaded(next)
         _uiState.update { state ->
             state.copy(
                 filterState = state.filterState.copy(
@@ -3756,57 +3768,140 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         recomputeDashboard()
     }
 
+    fun cancelActiveImport() {
+        val job = activeImportJob ?: return
+        if (job.isActive) {
+            _uiState.update {
+                it.copy(
+                    canCancelImport = false,
+                    importProgressText = "Membatalkan impor & membersihkan data sementara…"
+                )
+            }
+            job.cancel(CancellationException("Impor dibatalkan oleh pengguna"))
+        }
+    }
+
     fun importFiles(uris: List<Uri>) {
         if (uris.isEmpty()) return
-        viewModelScope.launch {
+        if (activeImportJob?.isActive == true) {
+            _uiState.update { it.copy(snackbarMessage = "Proses impor lain sedang berjalan") }
+            return
+        }
+        activeImportJob = viewModelScope.launch {
             if (uris.size == 1 && runCatching { repository.isDatabaseFileUri(uris.first()) }.getOrDefault(false)) {
                 inspectDatabaseUri(uris.first())
                 return@launch
             }
-            _uiState.update { it.copy(isImporting = true, importProgressText = "Menyiapkan streaming impor…") }
+            _uiState.update {
+                it.copy(
+                    isImporting = true,
+                    canCancelImport = true,
+                    importProgressText = "Menyiapkan streaming impor…",
+                    lastImportDuplicatesSkipped = 0,
+                    lastImportRowsPerSec = 0
+                )
+            }
             val allErrors = ArrayList<ParseError>()
             var okCount = 0
+            var totalDuplicates = 0
+            var lastRate = 0
             val messages = ArrayList<String>()
 
-            for (uri in uris) {
-                try {
-                    if (repository.isDatabaseFileUri(uri)) {
-                        val inspection = repository.inspectDatabaseUri(uri)
-                        _uiState.update {
-                            it.copy(
-                                isImporting = false,
-                                importProgressText = "",
-                                dbImportInspection = inspection
-                            )
+            try {
+                for (uri in uris) {
+                    if (!isActive) throw CancellationException("Impor dibatalkan oleh pengguna")
+                    try {
+                        if (repository.isDatabaseFileUri(uri)) {
+                            val inspection = repository.inspectDatabaseUri(uri)
+                            _uiState.update {
+                                it.copy(
+                                    isImporting = false,
+                                    canCancelImport = false,
+                                    importProgressText = "",
+                                    dbImportInspection = inspection
+                                )
+                            }
+                            return@launch
                         }
-                        return@launch
+                        val summary = repository.importDocumentUri(
+                            uri = uri,
+                            onProgress = { progressText ->
+                                _uiState.update { cur -> cur.copy(importProgressText = progressText) }
+                            },
+                            isCancelled = { !coroutineContext.isActive }
+                        )
+                        okCount++
+                        totalDuplicates += summary.duplicateCount
+                        if (summary.rowsPerSec > 0) lastRate = summary.rowsPerSec
+                        lastImportSourceFileName = summary.fileName
+                        allErrors.addAll(summary.errors)
+                        val dupText = if (summary.duplicateCount > 0) {
+                            ", ${M245Formatters.fmtInt(summary.duplicateCount)} duplikat dilewati"
+                        } else {
+                            ""
+                        }
+                        messages.add("${summary.fileName} (${summary.fileType}: ${M245Formatters.fmtInt(summary.rowCount)} baris$dupText)")
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (e: Exception) {
+                        messages.add("Gagal: ${e.localizedMessage ?: "Format tidak dikenali"}")
                     }
-                    val summary = repository.importDocumentUri(uri) { progressText ->
-                        _uiState.update { cur -> cur.copy(importProgressText = progressText) }
-                    }
-                    okCount++
-                    allErrors.addAll(summary.errors)
-                    messages.add("${summary.fileName} (${summary.fileType}: ${summary.rowCount} baris)")
-                } catch (e: Exception) {
-                    messages.add("Gagal: ${e.localizedMessage ?: "Format tidak dikenali"}")
                 }
+
+                val updatedHealth = runCatching { repository.inspectDatabaseStorageHealth() }
+                    .getOrDefault(_uiState.value.dbStorageHealth)
+
+                _uiState.update { cur ->
+                    cur.copy(
+                        isImporting = false,
+                        canCancelImport = false,
+                        importProgressText = "",
+                        lastImportDuplicatesSkipped = totalDuplicates,
+                        lastImportRowsPerSec = lastRate,
+                        dbStorageHealth = updatedHealth,
+                        recentParseErrors = allErrors.take(2_000),
+                        snackbarMessage = if (okCount > 0) {
+                            "Berhasil memuat $okCount file · ${messages.firstOrNull().orEmpty()}"
+                        } else {
+                            messages.firstOrNull() ?: "Gagal memuat file"
+                        }
+                    )
+                }
+            } catch (_: CancellationException) {
+                val updatedHealth = runCatching { repository.inspectDatabaseStorageHealth() }
+                    .getOrDefault(_uiState.value.dbStorageHealth)
+                _uiState.update { cur ->
+                    cur.copy(
+                        isImporting = false,
+                        canCancelImport = false,
+                        importProgressText = "",
+                        dbStorageHealth = updatedHealth,
+                        snackbarMessage = "Impor dibatalkan & data sementara dibersihkan"
+                    )
+                }
+            } finally {
+                activeImportJob = null
             }
+        }
+    }
 
-            val updatedHealth = runCatching { repository.inspectDatabaseStorageHealth() }
-                .getOrDefault(_uiState.value.dbStorageHealth)
-
-            _uiState.update { cur ->
-                cur.copy(
-                    isImporting = false,
-                    importProgressText = "",
-                    dbStorageHealth = updatedHealth,
-                    recentParseErrors = allErrors.take(100),
-                    snackbarMessage = if (okCount > 0) {
-                        "Berhasil memuat $okCount file · ${messages.firstOrNull().orEmpty()}"
-                    } else {
-                        messages.firstOrNull() ?: "Gagal memuat file"
-                    }
-                )
+    fun exportParseErrorsCsv() {
+        val errors = _uiState.value.recentParseErrors
+        if (errors.isEmpty()) {
+            _uiState.update { it.copy(snackbarMessage = "Tidak ada error validasi untuk diekspor") }
+            return
+        }
+        viewModelScope.launch {
+            runCatching {
+                repository.exportParseErrorsCsvAndShare(errors, lastImportSourceFileName)
+            }.onSuccess {
+                _uiState.update {
+                    it.copy(snackbarMessage = "Ekspor ${M245Formatters.fmtInt(errors.size)} baris error ke CSV siap dibagikan")
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(snackbarMessage = "Gagal ekspor error CSV: ${err.localizedMessage ?: "error"}")
+                }
             }
         }
     }
@@ -4032,9 +4127,13 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                 try {
                     when (item.selectedTarget) {
                         ShareImportTarget.AUTO_LBP_DMP -> {
-                            val res = repository.importStagedDocumentFile(file, item.displayName) { prog ->
-                                _uiState.update { cur -> cur.copy(importProgressText = prog) }
-                            }
+                            val res = repository.importStagedDocumentFile(
+                                stagedFile = file,
+                                displayName = item.displayName,
+                                onProgress = { prog ->
+                                    _uiState.update { cur -> cur.copy(importProgressText = prog) }
+                                }
+                            )
                             okCount++
                             allErrors.addAll(res.errors)
                             summaries.add("${res.fileName} (${res.fileType}: ${res.rowCount} baris)")
@@ -4300,7 +4399,110 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun archiveOldPeriods(keepHotMonths: Int = 4) {
+    fun setHotMonthsRetention(months: Int) {
+        viewModelScope.launch {
+            val saved = runCatching { repository.saveHotMonthsRetention(months) }.getOrDefault(months.coerceIn(1, 24))
+            val health = runCatching { repository.inspectDatabaseStorageHealth() }
+                .getOrDefault(_uiState.value.dbStorageHealth)
+            _uiState.update {
+                it.copy(
+                    hotMonthsRetention = saved,
+                    dbStorageHealth = health,
+                    snackbarMessage = "Batas memori RAM diatur ke $saved bulan terbaru (bulan lama pakai Rollup SQLite)"
+                )
+            }
+        }
+    }
+
+    fun checkDatabaseIntegrity() {
+        val st = _uiState.value
+        if (st.isCheckingIntegrity || st.isOptimizingDb || st.isImporting) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isCheckingIntegrity = true) }
+            runCatching {
+                val report = repository.checkDatabaseIntegrity()
+                val health = repository.inspectDatabaseStorageHealth()
+                report to health
+            }.onSuccess { (report, health) ->
+                _uiState.update {
+                    it.copy(
+                        isCheckingIntegrity = false,
+                        dbStorageHealth = health.copy(
+                            integrityOk = report.isOk,
+                            integritySummary = report.summary
+                        ),
+                        snackbarMessage = report.summary
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isCheckingIntegrity = false,
+                        snackbarMessage = "Gagal cek integritas: ${err.localizedMessage ?: "error"}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun archiveSinglePeriod(periode: String) {
+        val st = _uiState.value
+        if (st.isArchivingOldMonths || st.isOptimizingDb || st.isRebuildingRollups || st.isImporting) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isArchivingOldMonths = true) }
+            runCatching {
+                repository.archiveSinglePeriod(periode)
+            }.onSuccess { res ->
+                _uiState.update {
+                    it.copy(
+                        isArchivingOldMonths = false,
+                        dbStorageHealth = res.health,
+                        snackbarMessage = "Periode $periode direkap permanen ke Rollup SQLite (${res.durationMs} ms)"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isArchivingOldMonths = false,
+                        snackbarMessage = "Gagal mengarsipkan $periode: ${err.localizedMessage ?: "error"}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun deletePeriodData(periode: String) {
+        val st = _uiState.value
+        if (st.isArchivingOldMonths || st.isOptimizingDb || st.isRebuildingRollups || st.isImporting) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isOptimizingDb = true) }
+            runCatching {
+                repository.deletePeriodData(periode)
+            }.onSuccess { res ->
+                val savedText = if (res.reclaimedBytes > 1024L) {
+                    " · hemat ${formatDbSizeCompact(res.reclaimedBytes)}"
+                } else {
+                    ""
+                }
+                _uiState.update {
+                    it.copy(
+                        isOptimizingDb = false,
+                        dbStorageHealth = res.health,
+                        snackbarMessage = "Periode $periode dihapus & database dikompresi$savedText"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isOptimizingDb = false,
+                        snackbarMessage = "Gagal menghapus $periode: ${err.localizedMessage ?: "error"}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun archiveOldPeriods(keepHotMonths: Int = _uiState.value.hotMonthsRetention) {
         val st = _uiState.value
         if (st.isArchivingOldMonths || st.isOptimizingDb || st.isRebuildingRollups || st.isImporting) return
         viewModelScope.launch {

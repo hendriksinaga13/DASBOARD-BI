@@ -29,7 +29,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         WeeklyOutletSummaryEntity::class,
         SkuRecencySummaryEntity::class
     ],
-    version = 14,
+    version = 15,
     exportSchema = true
 )
 abstract class M245Database : RoomDatabase() {
@@ -499,6 +499,26 @@ abstract class M245Database : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_14_15 = object : Migration(14, 15) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_transactions_periode_id` ON `transactions` (`periode`, `id`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_transactions_periode_salesman` ON `transactions` (`periode`, `salesman`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_transactions_periode_outletKey` ON `transactions` (`periode`, `outletKey`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_transactions_periode_pcode` ON `transactions` (`periode`, `pcode`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_transactions_fileName_id` ON `transactions` (`fileName`, `id`)"
+                )
+            }
+        }
+
         private val PERFORMANCE_CALLBACK = object : Callback() {
             override fun onOpen(db: SupportSQLiteDatabase) {
                 super.onOpen(db)
@@ -540,7 +560,8 @@ abstract class M245Database : RoomDatabase() {
                         MIGRATION_10_11,
                         MIGRATION_11_12,
                         MIGRATION_12_13,
-                        MIGRATION_13_14
+                        MIGRATION_13_14,
+                        MIGRATION_14_15
                     )
                     // Only wipe on downgrade. A missing upgrade migration must fail loudly instead of
                     // silently deleting every imported transaction, setting and photo reference.
